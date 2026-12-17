@@ -27,7 +27,7 @@ with patch.object(engine, "post", fake_post):
                                        "mode": "code", "rules": "use backticks"})
 assert out == "Fixed text.", out
 msgs = sent["body"]["messages"]
-assert sent["path"] == "/chat/completions" and sent["body"]["model"] == "gpt-5.1"
+assert sent["path"] == "/chat/completions" and sent["body"]["model"] == "gpt-4.1"
 assert "use backticks" in msgs[0]["content"] and "Core42" in msgs[0]["content"]
 assert "def polish()" in msgs[1]["content"][0]["text"] and msgs[1]["content"][1]["image_url"]["url"].endswith("QUJD")
 print("engine ok")

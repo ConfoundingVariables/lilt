@@ -12,7 +12,7 @@ Same rules as code: keep identifiers, paths, commands and casing exactly, and us
 Never end with a newline, so nothing runs before the speaker checks it.
 If the speaker dictates a shell command, write the command itself with no backticks and no prose.
 
-[chat] ms-teams.exe, Teams.exe, slack.exe, WhatsApp.exe, Telegram.exe
+[chat] ms-teams.exe, Teams.exe, slack.exe, WhatsApp.exe, Telegram.exe, msedge.exe
 Short, natural chat messages in the speaker's tone.
 No greeting or sign-off unless they said one.
 Separate distinct thoughts with line breaks. Use a short bulleted list only when they enumerate.

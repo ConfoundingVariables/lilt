@@ -12,7 +12,7 @@ from pill import Pill
 ROOT = Path(__file__).resolve().parent
 TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
 NO_HISTORY = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
-OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-5.1", True),
+OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-4.1", True),
            ("live", "Show live words", True), ("screen", "Send a screenshot of the front window", True),
            ("idle", "Show the idle bar", True)]
 

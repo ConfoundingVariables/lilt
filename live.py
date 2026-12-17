@@ -1,4 +1,4 @@
-"""Paid integration check: sample.wav through the real pipeline (Whisper + GPT-5.1), with paste stubbed out."""
+"""Paid integration check: sample.wav through the real pipeline (Whisper + GPT-4.1), with paste stubbed out."""
 import wave, time
 import lilt, engine, win
 from unittest.mock import patch
