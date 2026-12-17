@@ -1,0 +1,5 @@
+__pycache__/
+.env
+.amp/in/
+HANDOFF.md
+glossary.txt

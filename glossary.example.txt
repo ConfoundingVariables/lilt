@@ -1,0 +1,13 @@
+# Lilt glossary. Saved changes apply to the next take.
+# One term per line teaches Whisper and the polish step how to spell it.
+# heard=preferred always replaces what Whisper heard, before polish.
+Smit
+Core42
+Logseq
+LiteLLM
+Wispr Flow
+core forty two=Core42
+core 42=Core42
+light llm=LiteLLM
+lite llm=LiteLLM
+log seek=Logseq

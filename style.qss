@@ -1,0 +1,27 @@
+QWidget {background:#1b1814;color:#e9dcc4;font:10pt "Segoe UI";}
+QLabel {background:transparent;color:#cdbfa6;}
+QLabel#brand {font:bold 22pt "Consolas";color:#ffb54a;letter-spacing:6px;}
+QLabel#dim {font:bold 8pt "Consolas";color:#8a7f6d;letter-spacing:1px;}
+QPushButton {background:#2a251f;border:1px solid #4a4237;border-radius:9px;padding:7px 14px;color:#e9dcc4;font:600 9pt "Segoe UI";}
+QPushButton:hover {background:#352f27;border-color:#7a5420;}
+QPushButton:pressed {background:#40382d;}
+QPushButton#primary {background:#ffb54a;color:#1b1814;border:none;}
+QPushButton#primary:hover {background:#ffc56e;}
+QListWidget {background:#13110e;border:1px solid #3a342c;border-radius:12px;padding:6px;font:9pt "Consolas";color:#cdbfa6;outline:0;}
+QListWidget::item {padding:8px;border-radius:8px;margin:2px 0;}
+QListWidget::item:selected {background:#2e2416;color:#ffb54a;}
+QPlainTextEdit {background:#13110e;border:1px solid #3a342c;border-radius:12px;padding:8px;color:#d9cbb2;font:10pt "Consolas";selection-background-color:#7a5420;}
+QPlainTextEdit#vfd {background:#140d05;color:#ffbf5e;font:12pt "Consolas";border-color:#4a3417;}
+QPlainTextEdit:focus {border-color:#ffb54a;}
+QCheckBox {spacing:7px;color:#cdbfa6;font:9pt "Segoe UI";}
+QCheckBox::indicator {width:14px;height:14px;border:1px solid #6b6358;border-radius:4px;background:#13110e;}
+QCheckBox::indicator:checked {background:#ffb54a;border-color:#ffb54a;}
+QSlider::groove:horizontal {height:4px;background:#3a342c;border-radius:2px;}
+QSlider::sub-page:horizontal {background:#7a5420;border-radius:2px;}
+QSlider::handle:horizontal {width:14px;margin:-6px 0;border-radius:7px;background:#ffb54a;}
+QMenu {background:#1b1814;border:1px solid #4a4237;padding:6px;color:#e9dcc4;}
+QMenu::item {padding:7px 22px 7px 26px;border-radius:6px;}
+QMenu::item:selected {background:#2e2416;color:#ffb54a;}
+QMenu::separator {height:1px;background:#3a342c;margin:5px 8px;}
+QMenu::indicator {width:12px;height:12px;left:8px;}
+QToolTip {background:#140d05;color:#ffbf5e;border:1px solid #7a5420;padding:6px;font:9pt "Consolas";}
