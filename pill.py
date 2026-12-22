@@ -92,7 +92,7 @@ class Pill(QWidget):
 
     def enterEvent(self, ev):
         self.hover = True
-        self.setToolTip("Hold Right Ctrl to talk · double-tap to lock · double-click for log")
+        self.setToolTip("Hold Right Alt to talk · double-tap to lock · double-click for log")
         self.place()
 
     def leaveEvent(self, ev):

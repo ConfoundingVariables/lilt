@@ -1,16 +1,17 @@
-"""Offline checks: no network, no microphone. Run with Lilt closed: python verify.py"""
-import math, time, array, ctypes, json
+"""Offline checks: no network; the microphone is only opened to check it stays on. Run with Lilt closed: python verify.py"""
+import math, time, array, json, os, wave, tempfile
 from pathlib import Path
 from unittest.mock import patch
 import lilt, engine, win
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
+from PyQt5.QtMultimedia import QAudio
 
 ROOT = Path(__file__).resolve().parent
 a = lilt.app()
 
 # ---- engine -----------------------------------------------------------------
-terms, subs = engine.glossary()
+terms, subs, hints = engine.glossary()
 assert "Core42" in terms and ("log seek", "Logseq") in subs
 assert engine.plain("core forty two and light llm. new paragraph next") == "Core42 and LiteLLM.\n\nnext"
 assert "Core42" in engine.whisper_prompt("earlier words") and engine.whisper_prompt("earlier words").endswith("earlier words")
@@ -30,6 +31,20 @@ msgs = sent["body"]["messages"]
 assert sent["path"] == "/chat/completions" and sent["body"]["model"] == "gpt-4.1"
 assert "use backticks" in msgs[0]["content"] and "Core42" in msgs[0]["content"]
 assert "def polish()" in msgs[1]["content"][0]["text"] and msgs[1]["content"][1]["image_url"]["url"].endswith("QUJD")
+assert "Phrase transcripts" not in msgs[1]["content"][0]["text"]
+with patch.object(engine, "post", fake_post):
+    engine.polish("so tell Priya", {}, phrases="Sotel  Priya")
+    assert "Phrase transcripts:\n<<<\nSotel  Priya" in sent["body"]["messages"][1]["content"][0]["text"]
+    engine.polish("so tell Priya", {}, phrases="so tell  Priya")                      # same words: sent once
+    assert "Phrase transcripts" not in sent["body"]["messages"][1]["content"][0]["text"]
+with tempfile.TemporaryDirectory() as d, patch.object(engine, "post", fake_post):
+    g = Path(d) / "glossary.txt"; g.write_text("Lilt ~ Lint, lent\nvista 1=whisper-1\n", encoding="utf-8")
+    with patch.object(engine, "glossary_file", lambda: g):
+        assert engine.glossary() == (["Lilt", "whisper-1"], [("vista 1", "whisper-1")], [("Lint", "Lilt"), ("lent", "Lilt")])
+        assert engine.plain("Lint ran on Vista 1") == "Lint ran on whisper-1"       # a hint never replaces blindly...
+        assert engine.whisper_prompt().startswith("Vocabulary: Lilt, whisper-1.")  # ...but teaches Whisper the term
+        engine.polish("Lint is ready", {})
+        assert '"Lint" may be Lilt; "lent" may be Lilt' in sent["body"]["messages"][0]["content"]  # and tells polish
 print("engine ok")
 
 # ---- trigger ----------------------------------------------------------------
@@ -43,12 +58,27 @@ class Fake:
 clock = [0.0]
 def trig():
     f, later = Fake(), []
-    return f, lilt.Trigger(f, later=lambda ms, fn: later.append(fn), now=lambda: clock[0]), later
-R, D, U = win.RCTRL, True, False
+    return f, lilt.Trigger(f, later=lambda ms, fn: later.append(fn), now=lambda: clock[0], stale=.9), later
+R, D, U = win.RALT, True, False
+sent_keys, real_send = [], win.send
+real_held, holding = win.is_held, set()  # holding: what Windows believes is down
+def fake_send(vk, down, scan=0, ext=False):
+    sent_keys.append((vk, down)); (holding.add if down else holding.discard)(vk)
+win.send, win.is_held = fake_send, lambda vk: vk in holding
 f, t, later = trig()
-clock[0] = 0; t.key(R, D); f.mode = "live"; clock[0] = .6; t.key(R, U)
-assert f.calls == ["start", "finish"], f.calls                       # hold to talk
+clock[0] = 0; assert t.key(R, D); f.mode = "live"; clock[0] = .6; assert t.key(R, U)
+assert f.calls == ["start", "finish"] and not sent_keys, f.calls     # hold to talk; apps never see a bare Right Alt
 f, t, later = trig()
+assert t.key(win.LCTRL, D, win.ALTGR_CTRL) and t.key(R, D) and t.key(win.LCTRL, U, win.ALTGR_CTRL) and t.key(R, U)
+assert not t.key(win.LCTRL, D, 0x1D) and not t.key(win.LCTRL, U, win.ALTGR_CTRL)  # AltGr's fake Ctrl hidden, real one not
+assert not t.key(R, U)                                               # a release whose press we never swallowed reaches apps
+f, t, later = trig(); clock[0] = 0
+t.key(R, D); f.mode = "live"; clock[0] = 5                           # release lost (lock screen, hook timeout)...
+assert not t.key(0x43, D) and f.calls == ["start", "finish"] and not t.down  # ...a later key ends the hold, typed plainly
+f, t, later = trig(); clock[0] = 0
+t.key(R, D); f.mode = "live"; clock[0] = 5; t.key(R, D)
+assert f.calls[:2] == ["start", "finish"] and t.down_at == 5, f.calls  # a fresh press after a lost release is not autorepeat
+f, t, later = trig(); clock[0] = 0
 clock[0] = 0; t.key(R, D); f.mode = "live"; clock[0] = .1; t.key(R, U); later[0]()
 assert f.calls == ["start", "abort"], f.calls                        # lone tap is dropped
 f, t, later = trig()
@@ -57,13 +87,24 @@ clock[0] = .3; t.key(R, D); t.key(R, D); clock[0] = .35; t.key(R, U); later[0]()
 clock[0] = 5; t.key(R, D); t.key(R, U)
 assert f.calls == ["start", "lock", "finish"], f.calls               # double-tap locks, autorepeat ignored
 f, t, later = trig()
-t.key(R, D); f.mode = "live"; assert not t.key(0x43, D); t.key(R, U)
-assert f.calls == ["start", "abort"], f.calls                        # Right Ctrl+C is not a take
-f, t, later = trig(); f.takes = [1]
+t.key(R, D); f.mode = "live"; assert t.key(0x09, D); assert not t.key(0x09, D); assert not t.key(0x09, U); t.key(R, U)
+assert f.calls == ["start", "abort"], f.calls                        # Right Alt+Tab is not a take...
+assert [k for k in sent_keys if k[0] != win.NO_KEY] == [(R, D), (0x09, D), (R, U)], sent_keys  # ...and reaches the app in order
+holding.clear(); sent_keys.clear(); f, t, later = trig(); clock[0] = 0
+t.key(R, D); f.mode = "live"; holding.add(R); clock[0] = .6; t.key(R, U)   # hook timed out: Windows saw a press we "swallowed"
+assert sent_keys == [(win.NO_KEY, D), (win.NO_KEY, U), (R, U)] and not holding  # it is lifted, without opening a menu
+sent_keys.clear(); f, t, later = trig(); clock[0] = 0
+t.key(R, D); f.mode = "live"; assert t.key(win.ESC, D); f.mode = "idle"
+assert t.key(win.ESC, D) and t.key(win.ESC, U); t.key(R, U)           # Esc held on after cancelling is not Alt+Esc
+assert f.calls == ["start", "cancel"] and not sent_keys, (f.calls, sent_keys)
+f, t, later = trig(); clock[0] = 0
+t.key(R, D); t.key(0x09, D); holding.discard(R); t.key(0x43, D); assert not t.down  # Alt+Tab's release went to an elevated app
+holding.clear()
+f, t, later = trig(); f.takes = [1]; sent_keys.clear()
 t.key(R, D); assert t.key(win.KEY_Z, D); t.key(R, U)
-assert f.calls == ["start", "abort", "swap_raw"], f.calls            # Right Ctrl+Z swaps, Z swallowed
+assert f.calls == ["start", "abort", "swap_raw"] and not sent_keys   # Right Alt+Z swaps, Z swallowed, no Alt sent
 f, t, later = trig(); f.mode = "live"
-assert t.key(win.ESC, D) and f.calls == ["cancel"]
+assert t.key(win.ESC, D) and t.key(win.ESC, U) and f.calls == ["cancel"]
 f.mode = "idle"; assert not t.key(win.ESC, D)
 f.mode = "error"; t.key(R, D); t.key(R, U); assert f.calls == ["cancel", "retry"]
 print("trigger ok")
@@ -82,39 +123,69 @@ def wait(ctl, mode="idle", ms=4000):
 ctl = lilt.Lilt(hooks=False)
 ctl.act = lambda fn: fn()
 for n in ("autopaste", "polish", "live", "screen"): ctl.opt[n].setChecked(True)
-ctl.open_mic = lambda: True
+ctl.mic_ready = lambda: True
 ctl.context = lambda: setattr(ctl, "ctx", {"hwnd": 1, "app": "ms-teams.exe", "title": "Chat", "mode": "chat",
                                           "rules": "short", "clipboard": "", "image": None})
-heard, polished, pasted, copied, chords = [], [], [], [], []
-fail = [0]
-def fake_transcribe(audio, prompt=""):
-    heard.append(prompt)
-    if fail[0]: fail[0] -= 1; raise ValueError("Simulated failure.")
-    return f"part{len(heard)} new paragraph"
-def fake_polish(raw, ctx, timeout=8):
-    polished.append((raw, ctx["mode"]))
+calls, polished, pasted, copied, chords, kept = [], [], [], [], [], []
+fail = {"phrase": 0, "full": 0}
+def fake_transcribe(audio, prompt="", timeout=55):
+    kind = "full" if audio is ctl.full["audio"] else "phrase"
+    calls.append((kind, prompt, len(audio)))
+    if fail[kind]: fail[kind] -= 1; raise ValueError(f"Simulated {kind} failure.")
+    if kind == "full": return "whole take new paragraph all words"
+    return f"part{sum(c[0] == 'phrase' for c in calls)} new paragraph"
+def fake_polish(raw, ctx, timeout=8, phrases=""):
+    polished.append((raw, phrases, ctx["mode"]))
     return "Polished: " + raw
+def sent(kind): return [c for c in calls if c[0] == kind]
 ctl.paste, ctl.copy = pasted.append, copied.append
+
+class Mic:
+    def __init__(self, data): self.data = data
+    def error(self): return QAudio.NoError
+    def readAll(self): d, self.data = self.data, b""; return d
+ctl.capture = ctl.stream = Mic(tone(3))
+ctl.poll()
+assert ctl.ring == tone(3)[-lilt.PREROLL:] and not calls                              # idle: only the last 2 s, in memory
+ctl.capture = ctl.stream = None; ctl.ring = bytearray()
+
 with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "polish", fake_polish), \
+     patch.object(engine, "keep", kept.append), \
      patch.object(win, "foreground", lambda: 999), patch.object(win, "typable", lambda h, own=(): True), \
      patch.object(win, "chord", lambda *k: chords.append(k)):
     ctl.start(); feed(ctl, quiet(.5) + tone(1.2) + quiet(.8))
     QTest.qWait(150)
     assert len(ctl.segs) == 1 and "part1" in ctl.pill.text and ctl.pill.state == "live"   # live words after a pause
     feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)
-    assert len(heard) == 2 and heard[1].endswith("part1 new paragraph"), heard           # silence-only chunks never sent
-    assert polished[-1] == ("part1 new paragraph part2 new paragraph", "chat"), polished
-    assert pasted[-1].startswith("Polished: part1") and ctl.takes[0]["raw"] == "part1\n\npart2", ctl.takes[0]
+    assert len(sent("phrase")) == 2 and sent("phrase")[1][1].endswith("part1 new paragraph"), calls  # silence never sent
+    assert len(sent("full")) == 1 and sent("full")[0][2] == 44 + 112000, calls          # whole take in one extra call
+    assert len(kept) == 1 and len(kept[0]) == 112000                                    # and handed to disk afterwards
+    assert polished[-1] == ("whole take new paragraph all words", "part1 new paragraph part2 new paragraph", "chat"), polished
+    assert pasted[-1] == "Polished: whole take new paragraph all words" and ctl.takes[0]["raw"] == "whole take\n\nall words"
     assert ctl.takes[0]["how"] == "pasted" and ctl.pill.status.startswith("PASTED · CHAT")
     ctl.swap_raw(); QTest.qWait(250)                                                   # raw swap undoes and repastes
-    assert chords[-1] == (win.CTRL, win.KEY_Z) and pasted[-1] == "part1\n\npart2" and ctl.takes[0]["text"] == "part1\n\npart2"
+    assert chords[-1] == (win.CTRL, win.KEY_Z) and pasted[-1] == "whole take\n\nall words" == ctl.takes[0]["text"]
 
-    n = len(heard); ctl.start(); feed(ctl, quiet(2)); ctl.finish()                       # quiet take
-    assert ctl.mode == "idle" and len(heard) == n and ctl.pill.status == "TOO QUIET"
+    n = len(calls); ctl.ring = bytearray(tone(.8) + quiet(1.2)); ctl.start()             # words just before the key
+    assert not ctl.segs and len(calls) == n                                            # pre-roll alone sends nothing...
+    ctl.abort(); QTest.qWait(50); assert len(calls) == n and not kept[1:]              # ...so a lone tap stays private
+    ctl.ring = bytearray(tone(.8) + quiet(1.2)); ctl.start(); feed(ctl, quiet(.8))
+    assert len(ctl.segs) == 1                                                          # pre-roll words become phrase one
+    ctl.finish(); wait(ctl)
+    assert sent("full")[-1][2] == 44 + int(2.8 * 32000) and len(kept[-1]) == int(2.8 * 32000)  # full pass starts 2 s early
 
-    fail[0] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl, "error")     # failure, then retry
-    assert ctl.pill.state == "error" and "Simulated" in ctl.pill.text
-    ctl.retry(); wait(ctl); assert ctl.takes[0]["kind"] == "polished" and len(ctl.takes) == 2
+    n = len(calls); ctl.start(); feed(ctl, quiet(2)); ctl.finish()                       # quiet take
+    assert ctl.mode == "idle" and len(calls) == n and ctl.pill.status == "TOO QUIET"
+
+    fail["full"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)        # whole pass fails: phrases as before
+    assert polished[-1][0].startswith("part") and polished[-1][1] == "" and ctl.takes[0]["kind"] == "polished"
+
+    fail["phrase"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)      # a phrase fails: whole pass covers it
+    assert polished[-1][0].startswith("whole") and ctl.takes[0]["kind"] == "polished"
+
+    fail.update(phrase=1, full=1); ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl, "error")  # both fail, retry
+    assert ctl.pill.state == "error" and "Simulated phrase" in ctl.pill.text
+    ctl.retry(); wait(ctl); assert ctl.takes[0]["kind"] == "polished" and polished[-1][0].startswith("part")
 
     with patch.object(engine, "polish", lambda *x, **k: (_ for _ in ()).throw(ValueError("boom"))):
         ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)                        # polish fails -> raw
@@ -137,8 +208,18 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
 
     ctl.opt["polish"].setChecked(False); n = len(polished)
     ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)
-    assert len(polished) == n and ctl.takes[0]["kind"] == "raw"
+    assert len(polished) == n and ctl.takes[0]["kind"] == "raw" and ctl.takes[0]["text"] == "whole take\n\nall words"
     ctl.opt["polish"].setChecked(True)
+
+with tempfile.TemporaryDirectory() as d, patch.object(engine, "RECORDINGS", Path(d) / "recordings"):
+    engine.keep(tone(.5))
+    (old,) = engine.RECORDINGS.glob("*.wav")
+    with wave.open(str(old)) as w: assert w.getnframes() == 8000 and w.getframerate() == 16000
+    os.utime(old, (time.time() - 8 * 86400,) * 2)
+    young = engine.RECORDINGS / "young.wav"; young.write_bytes(b""); os.utime(young, (time.time() - 6 * 86400,) * 2)
+    engine.keep(tone(.2))
+    left = sorted(f.name for f in engine.RECORDINGS.glob("*.wav"))
+    assert not old.exists() and len(left) == 2 and "young.wav" in left, left             # 7-day retention
 print("controller ok")
 
 # ---- real clipboard round trip (restores whatever was there) ----------------
@@ -154,15 +235,30 @@ with patch.object(win, "chord", lambda *k: chords.append(k)):
 assert cb.text() == before
 print("clipboard ok")
 
-# ---- hotkey and hook --------------------------------------------------------
+# ---- hook and mic -----------------------------------------------------------
 full = lilt.Lilt(hooks=True)
-calls = []
-full.toggle = lambda: calls.append(1)
-ctypes.windll.user32.PostThreadMessageW(ctypes.windll.kernel32.GetCurrentThreadId(), 0x312, 121, 0)
-QTest.qWait(200)
-assert full.hot and full.hook.handle and calls == [1], (full.hot, calls)
-full.hook.close(); win.user.UnregisterHotKey(None, 121); full.tray.hide()
-print("hotkey and hook ok")
+assert full.hook.handle
+QTest.qWait(800)
+assert full.capture and 0 < len(full.ring) <= lilt.PREROLL, len(full.ring)  # the real mic stays open between takes
+
+# Real Windows input through the hook thread. Unmarked keybd_event stands in for the keyboard; Alt is only ever
+# combined with F24 here, so no app in front can open a menu or switch windows.
+win.send, win.is_held, win.Hook.skip_injected, F24, MENU = real_send, real_held, False, 0x87, 0x12
+def none_held(): return not any(map(win.is_held, win.MODIFIERS))
+full.trigger.ctl = Fake()
+def key(vk, down, mark=0): win.user.keybd_event(vk, 0, (0 if down else 2) | (1 if vk == R else 0), mark); QTest.qWait(40)
+key(R, D); assert not win.is_held(R) and not win.is_held(MENU)                     # Right Alt is swallowed: Windows never holds Alt
+key(R, U); assert none_held() and full.trigger.ctl.calls == ["start"]
+key(R, D); key(F24, D); assert win.is_held(MENU)                            # Right Alt+key is replayed as a real Alt chord...
+key(F24, U); key(R, U); assert none_held()              # ...and released with it
+key(R, D, win.MARK); key(F24, D, win.MARK); key(F24, U, win.MARK)   # the hook misses a press (it timed out)...
+assert win.is_held(R); key(R, U); assert none_held()          # ...so the release must reach Windows, not stick Alt
+key(R, D); key(R, D, win.MARK); assert win.is_held(R)                # a repeat leaks through mid-hold...
+key(R, U); assert none_held()                                        # ...and is lifted on release
+key(win.LCTRL, D, win.MARK); key(F24, D, win.MARK); key(F24, U, win.MARK)
+win.release(*win.MODIFIERS); QTest.qWait(40); assert none_held()  # before Lilt pastes, nothing is left held
+full.quit()
+print("hook and always-on mic ok")
 
 # ---- reference renders ------------------------------------------------------
 from PyQt5.QtGui import QPixmap, QPainter, QColor
@@ -173,7 +269,7 @@ for state, status, text in [("idle", "", ""),
                             ("live", "● REC 00:07  ·  CHAT", "tell Priya the report is due on Tuesday, no, Wednesday"),
                             ("busy", "POLISHING  ·  CODE", "tell Priya the report is due on Tuesday, no, Wednesday"),
                             ("done", "PASTED · CHAT · 1.8s", "Tell Priya the report is due on Wednesday."),
-                            ("error", "NO SIGNAL  ·  R-CTRL RETRY", "Core42 returned 503. Esc drops it.")]:
+                            ("error", "NO SIGNAL  ·  R-ALT RETRY", "Core42 returned 503. Esc drops it.")]:
     pill.lock = "LOCK" if state == "busy" else ""
     pill.show_state(state, status, text)
     pill.samples, pill.level, pill.phase = samples, .8, 1.1

@@ -1,9 +1,8 @@
 import sys, os, math, time, array, threading
-from ctypes import wintypes
 from pathlib import Path
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QListWidget,
     QListWidgetItem, QPlainTextEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
-from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QAbstractNativeEventFilter, QSettings, QPoint, QMimeData
+from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QSettings, QPoint, QMimeData
 from PyQt5.QtGui import QIcon
 from PyQt5.QtMultimedia import QAudioInput, QAudioFormat, QAudioDeviceInfo, QAudio
 import engine, win
@@ -11,40 +10,71 @@ from pill import Pill
 
 ROOT = Path(__file__).resolve().parent
 TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
+PREROLL = 2 * 32000  # bytes: the last 2 s of 16 kHz 16-bit mono, prepended to each take
 NO_HISTORY = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
 OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-4.1", True),
            ("live", "Show live words", True), ("screen", "Send a screenshot of the front window", True),
            ("idle", "Show the idle bar", True)]
 
 class Trigger:
-    """Right Ctrl: hold to talk, double-tap to lock, tap again to finish. Right Ctrl+Z swaps the last paste to raw."""
+    """Right Alt: hold to talk, double-tap to lock, tap again to finish. Right Alt+Z swaps the last paste to raw.
+    Right Alt never reaches apps on its own, so a bare tap cannot open a menu bar. Used with another key it is replayed
+    as a real Alt before that key, so Right Alt+Tab and similar shortcuts still work.
+    Runs on the hook thread: it only flips its own flags and hands work to Qt through ctl.act.
+    Windows can time the hook out and pass on a press we meant to swallow, so every release asks Windows whether Alt
+    is really held and lifts it if so. A missed release (lock screen, elevated window) is recovered on the next key:
+    a held Right Alt repeats, so silence longer than the keyboard's repeat delay means it is up."""
     HOLD, GAP = .30, .35
-    def __init__(self, ctl, later=None, now=time.monotonic):
+    def __init__(self, ctl, later=None, now=time.monotonic, stale=None):
         self.ctl, self.now = ctl, now
-        self.later = later or (lambda ms, fn: QTimer.singleShot(ms, fn))
-        self.down = self.started = self.consumed = self.locked = self.pending = self.swap = False
-        self.down_at, self.token = 0.0, None
-    def key(self, vk, down):
-        if vk == win.RCTRL:
+        self.later = later or (lambda ms, fn: ctl.act(lambda: QTimer.singleShot(ms, fn)))
+        self.stale = stale if stale is not None else win.repeat_delay() + .4
+        self.down = self.started = self.consumed = self.locked = self.pending = self.swap = self.passed = False
+        self.fake = self.esc = False
+        self.down_at, self.seen, self.token, self.scan = 0.0, 0.0, None, 0
+    def key(self, vk, down, scan=0, extended=False):
+        if vk == win.LCTRL and scan == win.ALTGR_CTRL:  # AltGr's synthetic Ctrl, sent just before Right Alt
+            swallow = down or (self.fake and not win.is_held(win.LCTRL))
+            self.fake = down
+            return swallow
+        if self.down and (vk != win.RALT or down):
+            lost = not win.is_held(win.RALT) if self.passed else self.now() - self.seen > self.stale
+            if lost: self.up()  # its release never reached us
+        if vk == win.RALT:
+            if not down and not self.down: return False  # we never swallowed this press, so let the app see it end
+            self.seen = self.now()
             if down and not self.down:
-                self.down, self.down_at, self.swap = True, self.now(), False
+                self.down, self.down_at, self.swap, self.passed, self.scan = True, self.now(), False, False, scan
                 self.consumed = self.press()
-            elif not down and self.down:
-                self.down = False
-                if self.swap: self.ctl.act(self.ctl.swap_raw)
-                elif not self.consumed: self.release()
-            return False
+            elif not down:
+                self.up()
+            return True
+        if vk == win.ESC and self.esc:  # the rest of an Esc that cancelled; with Right Alt down it would be Alt+Esc
+            self.esc = down
+            return True
         if vk == win.ESC and down and self.ctl.mode != "idle":
-            self.locked = self.pending = False
+            self.esc = True
+            self.locked = self.pending = self.started = False
+            self.consumed = True
             self.ctl.act(self.ctl.cancel)
             return True
-        if self.down and down:  # Right Ctrl used as a modifier
+        if self.down and down:  # Right Alt used as a modifier
             if self.started: self.ctl.act(self.ctl.abort)
             self.started, self.consumed = False, True
-            if vk == win.KEY_Z and self.ctl.takes:
-                self.swap = True
+            if vk == win.KEY_Z and self.ctl.takes and not self.passed:
+                self.swap, self.seen = True, self.now()
+                return True
+            if not self.passed:  # replay Alt, then this key, so they arrive in order
+                self.passed = True
+                win.send(win.RALT, True, self.scan, True)
+                win.send(vk, True, scan, extended)
                 return True
         return False
+    def up(self):
+        self.down = self.passed = False
+        win.release(win.RALT)
+        if self.swap: self.ctl.act(self.ctl.swap_raw)
+        elif not self.consumed: self.release()
     def press(self):
         self.started = False
         mode = self.ctl.mode
@@ -75,19 +105,9 @@ class Trigger:
             self.pending = False
             self.ctl.abort()
 
-class Keys(QAbstractNativeEventFilter):
-    def __init__(self, ctl):
-        super().__init__()
-        self.ctl = ctl
-    def nativeEventFilter(self, kind, msg):
-        event = wintypes.MSG.from_address(int(msg))
-        if event.message == 0x312 and event.wParam == 121:
-            QTimer.singleShot(0, self.ctl.toggle)
-            return True, 0
-        return False, 0
-
 class Lilt(QObject):
     heard = pyqtSignal(int, int, str, str)
+    call = pyqtSignal(object)  # runs a function on the Qt thread; the keyboard hook lives on its own thread
     polished = pyqtSignal(int, str, str)
     shot = pyqtSignal(int, str)
 
@@ -96,12 +116,18 @@ class Lilt(QObject):
         self.settings = QSettings("Lilt", "Lilt")
         self.mode, self.serial, self.takes = "idle", 0, []
         self.capture = self.stream = None
-        self.segs, self.cur, self.ctx = [], bytearray(), {}
+        self.fed_at = 0.0
+        self.ring, self.take = bytearray(), bytearray()  # pre-roll and whole-take audio, in memory only
+        self.segs, self.cur, self.ctx, self.raw = [], bytearray(), {}, ""
+        self.full = {"audio": b"", "text": None, "err": ""}
         self.flash_token = None
-        self.act = lambda fn: QTimer.singleShot(0, fn)
+        self.call.connect(lambda fn: fn())
+        self.act = self.call.emit
         self.trigger = Trigger(self)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
+        self.health = QTimer(self)
+        self.health.timeout.connect(self.check_mic)
         self.watchdog = QTimer(self, singleShot=True)
         self.watchdog.timeout.connect(lambda: self.deliver(engine.plain(self.raw), "raw"))
         self.heard.connect(self.on_heard)
@@ -125,17 +151,16 @@ class Lilt(QObject):
         self.sync_pill()
         self.pill.show_state("idle")
         self.hook = self.tray = None
-        self.hot = False
         if hooks:
             self.hook = win.Hook(self.trigger.key)
-            self.keys = Keys(self)
-            QApplication.instance().installNativeEventFilter(self.keys)
-            self.hot = bool(win.user.RegisterHotKey(None, 121, 0x4003, 0x20))
             self.tray = QSystemTrayIcon(QIcon(str(ROOT / "lilt.ico")), self)
             self.tray.setContextMenu(self.build_menu())
             self.tray.activated.connect(lambda why: why == QSystemTrayIcon.Trigger and self.open_log())
-            self.tray.setToolTip("Lilt · hold Right Ctrl to talk")
+            self.tray.setToolTip("Lilt · hold Right Alt to talk")
             self.tray.show()
+            self.open_mic()  # stays open so the 2 s before a take can be prepended
+            self.health.start(5000)
+            threading.Thread(target=engine.prune, daemon=True).start()
 
     # ---- settings ----------------------------------------------------------
     def on(self, name): return self.opt[name].isChecked()
@@ -188,10 +213,18 @@ class Lilt(QObject):
     def start(self):
         if self.mode != "idle": return
         self.context()
-        if not self.open_mic():
+        if not self.mic_ready():
             self.note("NO MIC", "check Windows input and permissions")
             return
         self.begin()
+    def mic_ready(self):
+        return bool(self.capture) or self.open_mic()
+    def check_mic(self):
+        """Between takes, reopen a stalled or failed input (after sleep, unplug or error). Qt names every input
+        "Default Input Device", so a change of default device cannot be seen from here."""
+        if self.mode == "live": return
+        if self.capture and time.monotonic() - self.fed_at > 3: self.close_mic()
+        self.mic_ready()
     def open_mic(self):
         fmt = QAudioFormat()
         fmt.setCodec("audio/pcm")
@@ -203,47 +236,51 @@ class Lilt(QObject):
         self.capture = QAudioInput(QAudioDeviceInfo.defaultInputDevice(), fmt, self)
         self.stream = self.capture.start()
         if not self.stream or self.capture.error() != QAudio.NoError:
-            self.release()
+            self.close_mic()
             return False
+        self.ring, self.fed_at = bytearray(), time.monotonic()
         self.timer.start(30)
         return True
     def begin(self):
         self.serial += 1
-        self.segs, self.cur = [], bytearray()
-        self.cur_speech = self.total_speech = self.silence = 0.0
+        self.segs, self.cur, self.take = [], bytearray(), bytearray()
+        self.full = {"audio": b"", "text": None, "err": ""}
+        self.cur_speech = self.total_speech = self.silence = self.fresh = 0.0
         self.floor, self.started, self.raw = 300.0, time.monotonic(), ""
         self.mode = "live"
         self.pill.lock, self.pill.app = "", TAGS.get(self.ctx.get("mode"), "TEXT")
+        pre, self.ring = bytes(self.ring), bytearray()
+        for i in range(0, len(pre), 960): self.consume(pre[i:i + 960], fresh=False)
         self.render()
     def lock(self):
         if self.mode == "live":
             self.pill.lock = "LOCK"
             self.render()
-    def toggle(self):
-        if self.mode == "live":
-            self.trigger.locked = False
-            self.finish()
-        elif self.mode == "error": self.retry()
-        elif self.mode == "idle":
-            self.start()
-            if self.mode == "live":
-                self.trigger.locked = True
-                self.lock()
     def poll(self):
         if self.capture.error() not in (QAudio.NoError, QAudio.UnderrunError):
-            self.cancel()
-            self.note("INPUT LOST", "check the microphone and try again")
+            self.close_mic()
+            if self.mode == "live":
+                self.cancel()
+                self.note("INPUT LOST", "check the microphone and try again")
             return
-        self.consume(bytes(self.stream.readAll()))
+        chunk = bytes(self.stream.readAll())
+        if chunk: self.fed_at = time.monotonic()
+        if self.mode != "live":  # between takes: keep only the last 2 s, in memory
+            self.ring.extend(chunk)
+            del self.ring[:-PREROLL]
+            return
+        self.consume(chunk)
         if time.monotonic() - self.started >= 300: self.finish()
         else: self.render()
-    def consume(self, chunk):
+    def consume(self, chunk, fresh=True):
         self.cur.extend(chunk)
+        self.take.extend(chunk)
         samples = array.array("h", chunk[:len(chunk) // 2 * 2])
         if not samples: return
         rms = math.sqrt(sum(s * s for s in samples) / len(samples))
         self.floor = rms if rms < self.floor else self.floor + (rms - self.floor) * .002
         ms = len(samples) / 16
+        if fresh: self.fresh += ms
         if rms > max(260, self.floor * 2.5):
             self.cur_speech += ms
             self.total_speech += ms
@@ -252,6 +289,8 @@ class Lilt(QObject):
             self.silence += ms
         step = max(1, len(samples) // 96)
         self.pill.feed([s / 32768 for s in samples[-step * 96::step]], min(1, math.sqrt(max(map(abs, samples)) / 9000)))
+        # No phrase leaves before a lone tap could still drop the take, even if the pre-roll held a pause.
+        if self.fresh < 700: return
         if (self.silence >= 550 and self.cur_speech >= 600) or len(self.cur) >= 25 * 32000: self.cut()
     def cut(self):
         pcm, speech = bytes(self.cur), self.cur_speech
@@ -267,31 +306,47 @@ class Lilt(QObject):
             except ValueError as e: self.heard.emit(serial, i, "", str(e)[:90])
             except Exception: self.heard.emit(serial, i, "", "Connection failed.")
         threading.Thread(target=work, daemon=True).start()
+    def transcribe_full(self):
+        """The whole take in one Whisper call, in parallel with the phrases, so no words are lost at the cuts."""
+        serial, full = self.serial, self.full
+        timeout = 10 + len(full["audio"]) / 32000 / 5
+        def work():
+            try: self.heard.emit(serial, -1, engine.transcribe(full["audio"], engine.whisper_prompt(), timeout), "")
+            except Exception as e: self.heard.emit(serial, -1, "", str(e)[:90] or "failed")
+        threading.Thread(target=work, daemon=True).start()
     def on_heard(self, serial, i, text, err):
         if serial != self.serial or i >= len(self.segs): return
-        self.segs[i].update(text=None if err else text, err=err)
+        (self.full if i < 0 else self.segs[i]).update(text=None if err else text, err=err)
         if self.mode in ("live", "busy"): self.render()
         if self.mode == "busy": self.advance()
     def heard_text(self): return " ".join(s["text"] for s in self.segs if s["text"])
     def finish(self):
         if self.mode != "live": return
         if self.stream: self.consume(bytes(self.stream.readAll()))
-        self.release()
         self.cut()
         if self.total_speech < 300 or not self.segs:
             self.reset()
             self.note("TOO QUIET", "nothing to send · try again")
             return
         self.mode, self.stopped = "busy", time.monotonic()
+        pcm, self.take = bytes(self.take), bytearray()
+        self.full = {"audio": engine.wav(pcm), "text": None, "err": ""}
+        self.transcribe_full()
+        threading.Thread(target=engine.keep, args=(pcm,), daemon=True).start()
         self.render()
         self.advance()
     def advance(self):
-        if any(s["text"] is None and not s["err"] for s in self.segs): return
-        if any(s["err"] for s in self.segs):
-            self.mode = "error"
-            self.render()
-            return
-        self.raw = self.heard_text().strip()
+        """Polish once the full pass has answered. If it failed, fall back to the phrases as before."""
+        full = self.full
+        if self.raw or (full["text"] is None and not full["err"]): return
+        if not full["text"]:
+            if any(s["text"] is None and not s["err"] for s in self.segs): return
+            if any(s["err"] for s in self.segs):
+                self.mode = "error"
+                self.render()
+                return
+        phrases = self.heard_text().strip()
+        self.raw = (full["text"] or phrases).strip()
         if not self.raw:
             self.reset()
             self.note("NO WORDS", "nothing heard · try again")
@@ -300,8 +355,9 @@ class Lilt(QObject):
             self.deliver(engine.plain(self.raw), "raw")
             return
         serial, raw, ctx = self.serial, engine.substitute(self.raw), dict(self.ctx)
+        phrases = engine.substitute(phrases) if full["text"] else ""
         def work():
-            try: self.polished.emit(serial, engine.polish(raw, ctx), "")
+            try: self.polished.emit(serial, engine.polish(raw, ctx, phrases=phrases), "")
             except Exception as e: self.polished.emit(serial, "", str(e)[:90] or "failed")
         threading.Thread(target=work, daemon=True).start()
         self.watchdog.start(int(engine.POLISH_TIMEOUT * 1000 + 1500))
@@ -332,17 +388,17 @@ class Lilt(QObject):
                 s["err"] = ""
                 self.transcribe(i)
         self.render()
-    def release(self):
+    def close_mic(self):
         self.timer.stop()
         if self.capture:
             self.capture.stop()
             self.capture.deleteLater()
         self.capture = self.stream = None
+        self.ring = bytearray()
     def reset(self):
         self.serial += 1
-        self.release()
         self.watchdog.stop()
-        self.segs, self.cur, self.mode = [], bytearray(), "idle"
+        self.segs, self.cur, self.take, self.mode = [], bytearray(), bytearray(), "idle"
         self.trigger.locked = self.trigger.pending = False
     def abort(self):
         if self.mode == "live":
@@ -396,11 +452,10 @@ class Lilt(QObject):
             hint = "  ·  TAP TO END" if self.pill.lock else ""
             self.pill.show_state("live", f"● REC {s // 60:02}:{s % 60:02}  ·  {tag}{hint}", live)
         elif self.mode == "busy":
-            heard = all(s["text"] is not None for s in self.segs)
-            self.pill.show_state("busy", ("POLISHING" if heard else "TRANSCRIBING") + f"  ·  {tag}", live)
+            self.pill.show_state("busy", ("POLISHING" if self.raw else "TRANSCRIBING") + f"  ·  {tag}", live)
         elif self.mode == "error":
             err = next((s["err"] for s in self.segs if s["err"]), "")
-            self.pill.show_state("error", "NO SIGNAL  ·  R-CTRL RETRY", err + " Esc drops it.")
+            self.pill.show_state("error", "NO SIGNAL  ·  R-ALT RETRY", err + " Esc drops it.")
     def note(self, status, text):
         self.flash("note", status, text, 2400)
     def flash(self, state, status, text, ms=1900):
@@ -410,8 +465,10 @@ class Lilt(QObject):
         QTimer.singleShot(ms, lambda: self.flash_token is token and self.mode == "idle" and self.pill.show_state("idle"))
     def quit(self):
         self.reset()
+        self.health.stop()
+        self.close_mic()
         if self.hook: self.hook.close()
-        if self.hot: win.user.UnregisterHotKey(None, 121)
+        win.release(win.RALT)
         if self.tray: self.tray.hide()
         QApplication.instance().quit()
 
@@ -430,7 +487,7 @@ class Log(QWidget):
         brand = QLabel("LILT")
         brand.setObjectName("brand")
         head.addWidget(brand)
-        sub = QLabel("FIELD LOG  ·  KEPT IN MEMORY, GONE ON QUIT")
+        sub = QLabel("FIELD LOG  ·  TEXT GONE ON QUIT  ·  AUDIO KEPT 7 DAYS")
         sub.setObjectName("dim")
         head.addWidget(sub)
         head.addStretch()
@@ -447,7 +504,7 @@ class Log(QWidget):
         body.addWidget(self.list)
         right = QVBoxLayout()
         right.setSpacing(6)
-        self.meta = QLabel("No takes yet. Hold Right Ctrl anywhere and talk.")
+        self.meta = QLabel("No takes yet. Hold Right Alt anywhere and talk.")
         self.meta.setObjectName("dim")
         right.addWidget(self.meta)
         self.text = QPlainTextEdit()
@@ -490,7 +547,7 @@ class Log(QWidget):
         slider.valueChanged.connect(ctl.set_opacity)
         dial.addWidget(slider)
         dial.addStretch()
-        keys = QLabel("HOLD R-CTRL TALK  ·  DOUBLE-TAP LOCK  ·  CTRL+ALT+SPACE TOGGLE  ·  ESC DROP  ·  R-CTRL+Z RAW")
+        keys = QLabel("HOLD R-ALT TALK  ·  DOUBLE-TAP LOCK  ·  ESC DROP  ·  R-ALT+Z RAW")
         keys.setObjectName("dim")
         dial.addWidget(keys)
         main.addLayout(dial)
@@ -525,10 +582,10 @@ if __name__ == "__main__":
     lock = QLockFile(QDir.tempPath() + "/lilt-dictation.lock")
     if not lock.tryLock(0):
         from PyQt5.QtWidgets import QMessageBox
-        QMessageBox.information(None, "Lilt", "Lilt is already running. Hold Right Ctrl to talk.")
+        QMessageBox.information(None, "Lilt", "Lilt is already running. Hold Right Alt to talk.")
         sys.exit()
     lilt = Lilt()
     if lilt.tray:
-        lilt.tray.showMessage("Lilt is on", "Hold Right Ctrl to talk. Double-tap to lock.", QIcon(str(ROOT / "lilt.ico")), 3000)
+        lilt.tray.showMessage("Lilt is on", "Hold Right Alt to talk. Double-tap to lock.", QIcon(str(ROOT / "lilt.ico")), 3000)
     if "--log" in sys.argv: lilt.open_log()
     sys.exit(a.exec_())
