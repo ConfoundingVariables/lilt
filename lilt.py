@@ -1,7 +1,7 @@
-import sys, os, math, time, array, threading
+import sys, os, math, time, array, threading, queue
 from pathlib import Path
-from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QListWidget,
-    QListWidgetItem, QPlainTextEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
+from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QGridLayout,
+    QListWidget, QListWidgetItem, QPlainTextEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
 from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QSettings, QPoint, QMimeData
 from PyQt5.QtGui import QIcon
 from PyQt5.QtMultimedia import QAudioInput, QAudioFormat, QAudioDeviceInfo, QAudio
@@ -11,10 +11,11 @@ from pill import Pill
 ROOT = Path(__file__).resolve().parent
 TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
 PREROLL = 2 * 32000  # bytes: the last 2 s of 16 kHz 16-bit mono, prepended to each take
+RESEND = 3.0  # seconds; a phrase normally comes back in about 1 s
 NO_HISTORY = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
 OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-4.1", True),
            ("live", "Show live words", True), ("screen", "Send a screenshot of the front window", True),
-           ("idle", "Show the idle bar", True)]
+           ("full", "Transcribe the whole take again (slower)", False), ("idle", "Show the idle bar", True)]
 
 class Trigger:
     """Right Alt: hold to talk, double-tap to lock, tap again to finish. Right Alt+Z swaps the last paste to raw.
@@ -180,7 +181,7 @@ class Lilt(QObject):
         menu.addAction("Open log and settings", self.open_log)
         menu.addAction("Copy last take", lambda: self.takes and self.copy(self.takes[0]["text"]))
         menu.addSeparator()
-        for name in ("screen", "live", "polish", "autopaste", "idle"): menu.addAction(self.opt[name])
+        for name in ("screen", "live", "polish", "full", "autopaste", "idle"): menu.addAction(self.opt[name])
         menu.addSeparator()
         menu.addAction("Edit glossary", lambda: os.startfile(str(engine.glossary_file())))
         menu.addAction("Edit styles", lambda: os.startfile(str(ROOT / "modes.txt")))
@@ -242,9 +243,10 @@ class Lilt(QObject):
         self.timer.start(30)
         return True
     def begin(self):
+        threading.Thread(target=engine.warm, daemon=True).start()
         self.serial += 1
         self.segs, self.cur, self.take = [], bytearray(), bytearray()
-        self.full = {"audio": b"", "text": None, "err": ""}
+        self.full = {"audio": b"", "text": "", "err": ""}
         self.cur_speech = self.total_speech = self.silence = self.fresh = 0.0
         self.floor, self.started, self.raw = 300.0, time.monotonic(), ""
         self.mode = "live"
@@ -299,12 +301,23 @@ class Lilt(QObject):
         self.segs.append({"audio": engine.wav(pcm), "text": None, "err": ""})
         self.transcribe(len(self.segs) - 1)
     def transcribe(self, i):
+        """A phrase not back after RESEND seconds is sent again, and the first answer wins: now and then one request
+        hangs for most of a minute while others answer in a second."""
         serial, seg = self.serial, self.segs[i]
         prompt = engine.whisper_prompt(" ".join(s["text"] or "" for s in self.segs[:i]))
+        answers = queue.Queue()
+        def call():
+            try: answers.put((engine.transcribe(seg["audio"], prompt), ""))
+            except ValueError as e: answers.put(("", str(e)[:90]))
+            except Exception: answers.put(("", "Connection failed."))
         def work():
-            try: self.heard.emit(serial, i, engine.transcribe(seg["audio"], prompt), "")
-            except ValueError as e: self.heard.emit(serial, i, "", str(e)[:90])
-            except Exception: self.heard.emit(serial, i, "", "Connection failed.")
+            threading.Thread(target=call, daemon=True).start()
+            try: text, err = answers.get(timeout=RESEND)
+            except queue.Empty:
+                threading.Thread(target=call, daemon=True).start()
+                text, err = answers.get()
+                if err: text, err = answers.get()
+            self.heard.emit(serial, i, text, err)
         threading.Thread(target=work, daemon=True).start()
     def transcribe_full(self):
         """The whole take in one Whisper call, in parallel with the phrases, so no words are lost at the cuts."""
@@ -330,13 +343,14 @@ class Lilt(QObject):
             return
         self.mode, self.stopped = "busy", time.monotonic()
         pcm, self.take = bytes(self.take), bytearray()
-        self.full = {"audio": engine.wav(pcm), "text": None, "err": ""}
-        self.transcribe_full()
+        if self.on("full"):
+            self.full = {"audio": engine.wav(pcm), "text": None, "err": ""}
+            self.transcribe_full()
         threading.Thread(target=engine.keep, args=(pcm,), daemon=True).start()
         self.render()
         self.advance()
     def advance(self):
-        """Polish once the full pass has answered. If it failed, fall back to the phrases as before."""
+        """Polish once every phrase has answered or, with the full pass on, once that has. If it failed, use the phrases."""
         full = self.full
         if self.raw or (full["text"] is None and not full["err"]): return
         if not full["text"]:
@@ -526,15 +540,15 @@ class Log(QWidget):
         right.addLayout(row)
         body.addLayout(right, 1)
         main.addLayout(body, 1)
-        opts = QHBoxLayout()
-        opts.setSpacing(16)
-        for name in ("autopaste", "polish", "live", "screen", "idle"):
+        opts = QGridLayout()
+        opts.setHorizontalSpacing(16)
+        for i, name in enumerate(("autopaste", "polish", "full", "live", "screen", "idle")):
             box = QCheckBox(ctl.opt[name].text())
             box.setChecked(ctl.opt[name].isChecked())
             box.toggled.connect(ctl.opt[name].setChecked)
             ctl.opt[name].toggled.connect(box.setChecked)
-            opts.addWidget(box)
-        opts.addStretch()
+            opts.addWidget(box, i // 3, i % 3)
+        opts.setColumnStretch(3, 1)
         main.addLayout(opts)
         dial = QHBoxLayout()
         label = QLabel("IDLE BAR OPACITY")

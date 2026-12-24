@@ -1,8 +1,8 @@
-import os, io, re, wave, json, time, uuid, urllib.request, urllib.error
+import os, io, re, wave, json, time, uuid, http.client
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-BASE = "https://api.core42.ai/v1"
+HOST = "api.core42.ai"
 POLISH_MODEL = "gpt-4.1"
 POLISH_TIMEOUT = 8
 
@@ -23,20 +23,55 @@ def wav(pcm):
         f.writeframes(pcm)
     return data.getvalue()
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
+_idle = []  # (connection, when it last answered), newest last. A new connection takes 0.3 to 5 s on this network.
+STALE = 100  # seconds; Core42 closes connections idle for about 200 s
+
+def connection():
+    """The newest idle connection that is still fresh, closing stale ones, else a new one (used is None)."""
+    while True:
+        try:
+            conn, used = _idle.pop()
+        except IndexError:
+            return http.client.HTTPSConnection(HOST), None
+        if time.monotonic() - used < STALE:
+            return conn, used
+        conn.close()
+
+def warm():
+    """Run when a take starts, so its first call finds a connection open instead of waiting for one."""
+    conn, used = connection()
+    if used is None:
+        conn.timeout = 10
+        try:
+            conn.connect()
+        except OSError:
+            return
+        used = time.monotonic()
+    _idle.append((conn, used))
 
 def post(path, body, ctype, timeout):
     token = key()
     if not token:
         raise ValueError("Set CORE42_API_KEY and retry.")
-    req = urllib.request.Request(BASE + path, body, {"Authorization": "Bearer " + token, "Content-Type": ctype})
-    try:
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        raise ValueError(f"Core42 returned {e.code}.") from None
+    while True:
+        conn, used = connection()
+        conn.timeout = timeout
+        if conn.sock:
+            conn.sock.settimeout(timeout)
+        try:
+            conn.request("POST", "/v1" + path, body, {"Authorization": "Bearer " + token, "Content-Type": ctype})
+            r = conn.getresponse()
+            data = r.read()
+        except BaseException as e:
+            conn.close()
+            if used is not None and isinstance(e, ConnectionError):  # closed at Core42's end after all
+                continue
+            raise
+        if r.status != 200:
+            conn.close()
+            raise ValueError(f"Core42 returned {r.status}.")
+        _idle.append((conn, time.monotonic()))
+        return json.loads(data)
 
 def transcribe(audio, prompt="", timeout=55):
     boundary = uuid.uuid4().hex

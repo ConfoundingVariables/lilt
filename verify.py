@@ -6,9 +6,12 @@ import lilt, engine, win
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtMultimedia import QAudio
+from PyQt5.QtCore import QSettings
 
 ROOT = Path(__file__).resolve().parent
 a = lilt.app()
+settings_dir = tempfile.TemporaryDirectory()  # the checks flip options, so keep them out of the user's saved settings
+lilt.QSettings = lambda *_: QSettings(settings_dir.name + "/lilt.ini", QSettings.IniFormat)
 
 # ---- engine -----------------------------------------------------------------
 terms, subs, hints = engine.glossary()
@@ -122,16 +125,18 @@ def wait(ctl, mode="idle", ms=4000):
 
 ctl = lilt.Lilt(hooks=False)
 ctl.act = lambda fn: fn()
-for n in ("autopaste", "polish", "live", "screen"): ctl.opt[n].setChecked(True)
+assert not ctl.on("full") and all(map(ctl.on, ("autopaste", "polish", "live", "screen", "idle")))  # first-run defaults
+ctl.opt["full"].setChecked(True)
 ctl.mic_ready = lambda: True
 ctl.context = lambda: setattr(ctl, "ctx", {"hwnd": 1, "app": "ms-teams.exe", "title": "Chat", "mode": "chat",
                                           "rules": "short", "clipboard": "", "image": None})
 calls, polished, pasted, copied, chords, kept = [], [], [], [], [], []
-fail = {"phrase": 0, "full": 0}
+fail = {"phrase": 0, "full": 0, "hang": 0}
 def fake_transcribe(audio, prompt="", timeout=55):
     kind = "full" if audio is ctl.full["audio"] else "phrase"
     calls.append((kind, prompt, len(audio)))
     if fail[kind]: fail[kind] -= 1; raise ValueError(f"Simulated {kind} failure.")
+    if fail["hang"]: fail["hang"] -= 1; time.sleep(2); return "late"
     if kind == "full": return "whole take new paragraph all words"
     return f"part{sum(c[0] == 'phrase' for c in calls)} new paragraph"
 def fake_polish(raw, ctx, timeout=8, phrases=""):
@@ -150,7 +155,7 @@ assert ctl.ring == tone(3)[-lilt.PREROLL:] and not calls                        
 ctl.capture = ctl.stream = None; ctl.ring = bytearray()
 
 with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "polish", fake_polish), \
-     patch.object(engine, "keep", kept.append), \
+     patch.object(engine, "keep", kept.append), patch.object(engine, "warm", lambda: None), \
      patch.object(win, "foreground", lambda: 999), patch.object(win, "typable", lambda h, own=(): True), \
      patch.object(win, "chord", lambda *k: chords.append(k)):
     ctl.start(); feed(ctl, quiet(.5) + tone(1.2) + quiet(.8))
@@ -210,6 +215,18 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
     ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)
     assert len(polished) == n and ctl.takes[0]["kind"] == "raw" and ctl.takes[0]["text"] == "whole take\n\nall words"
     ctl.opt["polish"].setChecked(True)
+
+    ctl.opt["full"].setChecked(False); n, k = len(sent("full")), len(kept)               # full pass off (the default)
+    ctl.start(); feed(ctl, tone(1.0) + quiet(.8) + tone(1.0)); ctl.finish(); wait(ctl)
+    assert len(sent("full")) == n and len(kept) == k + 1                                # no extra call, audio still kept
+    raw, phrases, _ = polished[-1]
+    assert raw.count("part") == 2 and phrases == "" and ctl.takes[0]["kind"] == "polished", polished[-1]
+    fail["phrase"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl, "error")  # a failed phrase needs Right Alt
+    ctl.retry(); wait(ctl); assert ctl.takes[0]["kind"] == "polished" and len(sent("full")) == n
+    fail["hang"] = 1; n = len(sent("phrase"))                                           # a request hangs...
+    with patch.object(lilt, "RESEND", .2):
+        ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl, ms=1500)
+    assert len(sent("phrase")) == n + 2 and "late" not in polished[-1][0], polished[-1]  # ...so it is sent again
 
 with tempfile.TemporaryDirectory() as d, patch.object(engine, "RECORDINGS", Path(d) / "recordings"):
     engine.keep(tone(.5))

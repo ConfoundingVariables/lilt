@@ -10,12 +10,14 @@ Voice typing for Windows that writes what you meant into the app you're using. O
 - **Right Alt + Z** right after a paste undoes it and pastes Whisper's raw version instead.
 - A short tap is not a take. Right Alt with another key, such as Right Alt + Tab, works as a normal Alt shortcut. Right Alt alone never reaches the app, so it cannot open a menu bar.
 
-While you talk, the display shows what Whisper heard after each pause, so you can see when to spell something out ("Smit, S M I T"). On release, Whisper also transcribes the whole take in one pass, which loses fewer words than phrases cut at pauses. GPT-4.1 then reconciles both transcripts and rewrites the result as you meant it: it drops fillers, applies "no wait" corrections and makes lists. It uses the app's style and context, then pastes into the field you were typing in. Your clipboard is restored afterwards, and the pasted text stays out of Windows clipboard history. If nothing can take a paste, Lilt copies the text instead and the display says COPIED. If polish fails or takes over 8 seconds, the raw text goes in and the display says RAW.
+While you talk, the display shows what Whisper heard after each pause, so you can see when to spell something out ("Smit, S M I T"). On release, GPT-4.1 rewrites those phrases as you meant them: it drops fillers, applies "no wait" corrections and makes lists. It uses the app's style and context, then pastes into the field you were typing in. Your clipboard is restored afterwards, and the pasted text stays out of Windows clipboard history. If nothing can take a paste, Lilt copies the text instead and the display says COPIED. If polish fails or takes over 8 seconds, the raw text goes in and the display says RAW. If a phrase could not be transcribed, the display says NO SIGNAL: press Right Alt to retry it, or Esc to drop the take.
+
+**Transcribe the whole take again** (tray, pill menu or log; off by default) sends the full recording to Whisper once more on release, and GPT-4.1 reconciles it with the phrases. It can recover words lost at the pauses, but you wait for the extra call.
 
 ## What goes to Core42
 
-- Each phrase of audio goes to `whisper-1`, with your glossary as a hint, and on release the whole take goes once more. Core42 offers no other transcription model.
-- One `gpt-4.1` request per take carries both transcripts, the app name and window title, and your clipboard text. It also carries a screenshot of the front window, unless you turn off SCR by clicking the tag on the pill, from the tray, or in the log. The screenshot is never written to disk.
+- Each phrase of audio goes to `whisper-1`, with your glossary as a hint. With "Transcribe the whole take again" on, the whole take goes once more on release. Core42 offers no other transcription model.
+- One `gpt-4.1` request per take carries the transcript (both, with that option on), the app name and window title, and your clipboard text. It also carries a screenshot of the front window, unless you turn off SCR by clicking the tag on the pill, from the tray, or in the log. The screenshot is never written to disk.
 
 Use Lilt only where that's approved. The microphone stays open while Lilt runs, so Windows shows it in use. Between takes Lilt holds only the last 2 seconds, in memory, and never saves or sends it. Each take's audio is written to `recordings/` after it is transcribed and deleted after 7 days. Take text stays in memory, up to the last 20, and disappears when you quit.
 
