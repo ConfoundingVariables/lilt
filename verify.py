@@ -166,13 +166,15 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
      patch.object(engine, "keep", kept.append), patch.object(engine, "warm", lambda: None), \
      patch.object(win, "foreground", lambda: 999), patch.object(win, "typable", lambda h, own=(): True), \
      patch.object(win, "chord", lambda *k: chords.append(k)):
-    ctl.start(); feed(ctl, quiet(.5) + tone(1.2) + quiet(.8))
+    speech = tone(lilt.PHRASE / 1000 + .2)                                             # just enough for a phrase
+    ctl.start(); feed(ctl, quiet(.5) + speech + quiet(.8))
     QTest.qWait(150)
     assert len(ctl.segs) == 1 and "part1" in ctl.pill.text and ctl.pill.state == "live"   # live words after a pause
     feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)
+    size = len(quiet(.5) + speech + quiet(.8) + tone(1.0))
     assert len(sent("phrase")) == 2 and sent("phrase")[1][1].endswith("part1 new paragraph"), calls  # silence never sent
-    assert len(sent("full")) == 1 and sent("full")[0][2] == 44 + 112000, calls          # whole take in one extra call
-    assert len(kept) == 1 and len(kept[0]) == 112000                                    # and handed to disk afterwards
+    assert len(sent("full")) == 1 and sent("full")[0][2] == 44 + size, calls            # whole take in one extra call
+    assert len(kept) == 1 and len(kept[0]) == size                                      # and handed to disk afterwards
     assert polished[-1] == ("whole take new paragraph all words", "part1 new paragraph part2 new paragraph", "chat"), polished
     assert pasted[-1] == "Polished: whole take new paragraph all words" and ctl.takes[0]["raw"] == "whole take\n\nall words"
     assert ctl.takes[0]["how"] == "pasted" and ctl.pill.status.startswith("PASTED · CHAT")
@@ -182,13 +184,13 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
     n = len(calls); ctl.ring = bytearray(tone(.8) + quiet(1.2)); ctl.start()             # words just before the key
     assert not ctl.segs and len(calls) == n                                            # pre-roll alone sends nothing...
     ctl.abort(); QTest.qWait(50); assert len(calls) == n and not kept[1:]              # ...so a lone tap stays private
-    ctl.ring = bytearray(tone(.8) + quiet(1.2)); ctl.start(); feed(ctl, quiet(.8))
-    assert len(ctl.segs) == 1                                                          # pre-roll words become phrase one
-    ctl.finish(); wait(ctl)
+    n = len(sent("phrase")); ctl.ring = bytearray(tone(.8) + quiet(1.2)); ctl.start(); feed(ctl, quiet(.8)); ctl.finish(); wait(ctl)
+    assert len(sent("phrase")) == n + 1 and sent("phrase")[-1][2] > 44 + lilt.PREROLL   # pre-roll words become phrase one
     assert sent("full")[-1][2] == 44 + int(2.8 * 32000) and len(kept[-1]) == int(2.8 * 32000)  # full pass starts 2 s early
 
     n = len(calls); ctl.start(); feed(ctl, quiet(2)); ctl.finish()                       # quiet take
     assert ctl.mode == "idle" and len(calls) == n and ctl.pill.status == "TOO QUIET"
+    ctl.start(); feed(ctl, tone(1.0) + quiet(.8)); assert not ctl.segs; ctl.abort()      # a short burst and a pause stay whole
 
     fail["full"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)        # whole pass fails: phrases as before
     assert polished[-1][0].startswith("part") and polished[-1][1] == "" and ctl.takes[0]["kind"] == "polished"
@@ -225,7 +227,7 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
     ctl.opt["polish"].setChecked(True)
 
     ctl.opt["full"].setChecked(False); n, k = len(sent("full")), len(kept)               # full pass off (the default)
-    ctl.start(); feed(ctl, tone(1.0) + quiet(.8) + tone(1.0)); ctl.finish(); wait(ctl)
+    ctl.start(); feed(ctl, speech + quiet(.8) + tone(1.0)); ctl.finish(); wait(ctl)
     assert len(sent("full")) == n and len(kept) == k + 1                                # no extra call, audio still kept
     raw, phrases, _ = polished[-1]
     assert raw.count("part") == 2 and phrases == "" and ctl.takes[0]["kind"] == "polished", polished[-1]

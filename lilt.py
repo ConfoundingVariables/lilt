@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
 PREROLL = 2 * 32000  # bytes: the last 2 s of 16 kHz 16-bit mono, prepended to each take
 RESEND = 3.0  # seconds; a phrase normally comes back in about 1 s
+PHRASE = 3000  # ms of speech a phrase needs before a pause can end it
 WINDOW = 15 * 60 * 32000  # bytes: the last 15 minutes, which always-on keeps in memory
 UNREACHABLE = "Connection failed."
 LOCAL_PYTHON = Path(r"C:\tmp\0_Work\stt-offline\.venv\Scripts\python.exe")
@@ -340,7 +341,7 @@ class Lilt(QObject):
         self.pill.feed([s / 32768 for s in samples[-step * 96::step]], min(1, math.sqrt(max(map(abs, samples)) / 9000)))
         # No phrase leaves before a lone tap could still drop the take, even if the pre-roll held a pause.
         if self.fresh < 700: return
-        if (self.silence >= 550 and self.cur_speech >= 600) or len(self.cur) >= 25 * 32000: self.cut()
+        if (self.silence >= 550 and self.cur_speech >= PHRASE) or len(self.cur) >= 25 * 32000: self.cut()
     def cut(self):
         pcm, speech = bytes(self.cur), self.cur_speech
         self.cur, self.cur_speech = bytearray(), 0.0
