@@ -90,10 +90,9 @@ def transcribe(audio, prompt="", timeout=55):
 # Each take's full audio is written to recordings/ after it is transcribed from memory, and kept for 7 days.
 RECORDINGS, KEEP_DAYS = ROOT / "recordings", 7
 
-def prune(now=None):
-    now = now or time.time()
+def prune():
     for f in RECORDINGS.glob("*.wav") if RECORDINGS.exists() else []:
-        if now - f.stat().st_mtime > KEEP_DAYS * 86400:
+        if time.time() - f.stat().st_mtime > KEEP_DAYS * 86400:
             f.unlink(missing_ok=True)
 
 def keep(pcm):
