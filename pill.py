@@ -26,7 +26,7 @@ class Pill(QWidget):
         self.lock, self.app, self.screen_ctx = "", "", True
         self.samples, self.level, self.phase = [], 0.0, 0.0
         self.e, self.goal, self.hover = 0.0, 0.0, False
-        self.idle_opacity, self.show_idle = 0.45, True
+        self.idle_opacity, self.show_idle, self.always = 0.45, True, False
         self.anchor = None
         self.drag = None
         self.clock = QTimer(self)
@@ -49,7 +49,7 @@ class Pill(QWidget):
         self.setGeometry(int(self.anchor.x() - w / 2 - M), int(self.anchor.y() - h - M), int(w + 2 * M), int(h + 2 * M))
         resting = self.state == "idle" and self.e < .01
         self.setWindowOpacity(1.0 if self.hover or not resting else self.idle_opacity)
-        visible = not resting or self.show_idle
+        visible = not resting or self.show_idle or self.always  # always-on is never hidden: it is listening
         if visible and not self.isVisible(): self.show()
         elif not visible and self.isVisible(): self.hide()
 
@@ -92,7 +92,8 @@ class Pill(QWidget):
 
     def enterEvent(self, ev):
         self.hover = True
-        self.setToolTip("Hold Right Alt to talk · double-tap to lock · double-click for log")
+        self.setToolTip("Always on · Right Alt pastes the last 15 minutes · Ctrl+Alt+\\ stops" if self.always else
+                        "Hold Right Alt to talk · double-tap to lock · double-click for log")
         self.place()
 
     def leaveEvent(self, ev):
@@ -131,13 +132,13 @@ class Pill(QWidget):
 
     def paint_idle(self, p, r):
         y = r.center().y()
-        glow = AMBER if self.hover else AMBER_DIM
+        glow = RED if self.always else AMBER if self.hover else AMBER_DIM
         p.setPen(QPen(QColor(glow.red(), glow.green(), glow.blue(), 60), 4, cap=Qt.RoundCap))
         p.drawLine(QPointF(r.left() + 22, y), QPointF(r.right() - 14, y))
         p.setPen(QPen(glow, 1.2, cap=Qt.RoundCap))
         p.drawLine(QPointF(r.left() + 22, y), QPointF(r.right() - 14, y))
         p.setPen(Qt.NoPen)
-        p.setBrush(GREEN if self.screen_ctx else QColor("#6b6358"))
+        p.setBrush(RED if self.always else GREEN if self.screen_ctx else QColor("#6b6358"))
         p.drawEllipse(QPointF(r.left() + 11, y), 2.2, 2.2)
 
     def glass(self, p, rect, top, bottom):

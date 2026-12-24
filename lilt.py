@@ -1,4 +1,4 @@
-import sys, os, math, time, array, threading, queue
+import sys, os, math, time, array, threading, queue, json, base64, subprocess
 from pathlib import Path
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QGridLayout,
     QListWidget, QListWidgetItem, QPlainTextEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parent
 TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
 PREROLL = 2 * 32000  # bytes: the last 2 s of 16 kHz 16-bit mono, prepended to each take
 RESEND = 3.0  # seconds; a phrase normally comes back in about 1 s
+WINDOW = 15 * 60 * 32000  # bytes: the last 15 minutes, which always-on keeps in memory
+UNREACHABLE = "Connection failed."
+LOCAL_PYTHON = Path(r"C:\tmp\0_Work\stt-offline\.venv\Scripts\python.exe")
 NO_HISTORY = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
 OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-4.1", True),
            ("live", "Show live words", True), ("screen", "Send a screenshot of the front window", True),
@@ -19,8 +22,9 @@ OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polis
 
 class Trigger:
     """Right Alt: hold to talk, double-tap to lock, tap again to finish. Right Alt+Z swaps the last paste to raw.
+    Ctrl+Alt+\\ turns always-on on and off; while it is on, Right Alt pastes the last 15 minutes instead.
     Right Alt never reaches apps on its own, so a bare tap cannot open a menu bar. Used with another key it is replayed
-    as a real Alt before that key, so Right Alt+Tab and similar shortcuts still work.
+    as a real Alt before that key, so Right Alt+Tab and similar shortcuts still work. With Ctrl held it is never a take.
     Runs on the hook thread: it only flips its own flags and hands work to Qt through ctl.act.
     Windows can time the hook out and pass on a press we meant to swallow, so every release asks Windows whether Alt
     is really held and lifts it if so. A missed release (lock screen, elevated window) is recovered on the next key:
@@ -41,12 +45,18 @@ class Trigger:
         if self.down and (vk != win.RALT or down):
             lost = not win.is_held(win.RALT) if self.passed else self.now() - self.seen > self.stale
             if lost: self.up()  # its release never reached us
+        if vk == win.BACKSLASH and down and win.is_held(win.CTRL) and (self.down or win.is_held(win.ALT)):
+            if self.started: self.ctl.act(self.ctl.abort)
+            self.started, self.consumed = False, True
+            self.ctl.act(self.ctl.toggle_always)
+            return True
         if vk == win.RALT:
             if not down and not self.down: return False  # we never swallowed this press, so let the app see it end
             self.seen = self.now()
             if down and not self.down:
                 self.down, self.down_at, self.swap, self.passed, self.scan = True, self.now(), False, False, scan
-                self.consumed = self.press()
+                if win.is_held(win.CTRL): self.started, self.consumed = False, True
+                else: self.consumed = self.press()
             elif not down:
                 self.up()
             return True
@@ -87,6 +97,8 @@ class Trigger:
             else:
                 self.locked = False
                 self.ctl.act(self.ctl.finish)
+        elif mode == "idle" and self.ctl.always:
+            self.ctl.act(self.ctl.dump)
         elif mode == "idle":
             self.locked, self.started = False, True
             self.ctl.act(self.ctl.start)
@@ -106,6 +118,32 @@ class Trigger:
             self.pending = False
             self.ctl.abort()
 
+class Local(QObject):
+    """local.py, the on-device speech process. The first message starts it; it exits by itself after ten idle
+    minutes, so its models hold memory only while in use, and the next message starts it again."""
+    reply = pyqtSignal(object)
+    def __init__(self):
+        super().__init__()
+        self.proc, self.ready = None, False
+    def send(self, **msg):
+        if not self.proc or self.proc.poll() is not None:
+            self.ready = False
+            self.proc = subprocess.Popen([str(LOCAL_PYTHON), "-I", str(ROOT / "local.py")], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=open(ROOT / "local.log", "wb"),
+                                         creationflags=subprocess.CREATE_NO_WINDOW)
+            threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
+        try:
+            self.proc.stdin.write((json.dumps(msg) + "\n").encode())
+            self.proc.stdin.flush()
+        except OSError:
+            pass  # it is exiting; its "exit" reply fails whatever waited on it
+    def read(self, proc):
+        for line in proc.stdout:
+            self.reply.emit(json.loads(line))
+        if proc is self.proc: self.reply.emit({"op": "exit"})
+    def stop(self):
+        if self.proc and self.proc.poll() is None: self.proc.terminate()
+
 class Lilt(QObject):
     heard = pyqtSignal(int, int, str, str)
     call = pyqtSignal(object)  # runs a function on the Qt thread; the keyboard hook lives on its own thread
@@ -121,6 +159,11 @@ class Lilt(QObject):
         self.ring, self.take = bytearray(), bytearray()  # pre-roll and whole-take audio, in memory only
         self.segs, self.cur, self.ctx, self.raw = [], bytearray(), {}, ""
         self.full = {"audio": b"", "text": None, "err": ""}
+        self.pcm, self.offline = b"", False
+        self.always, self.gen, self.gen_at, self.sent = False, 0, 0, 0
+        self.window, self.lines = bytearray(), []
+        self.local = Local()
+        self.local.reply.connect(self.on_local)
         self.flash_token = None
         self.call.connect(lambda fn: fn())
         self.act = self.call.emit
@@ -140,6 +183,8 @@ class Lilt(QObject):
             a.setChecked(self.settings.value(name, default, type=bool))
             a.toggled.connect(lambda on, n=name: self.setting(n, on))
             self.opt[name] = a
+        self.always_action = QAction("Always on: Right Alt pastes the last 15 min (Ctrl+Alt+\\)", self, checkable=True)
+        self.always_action.triggered.connect(lambda: self.toggle_always())
         self.pill = Pill()
         self.pill.idle_opacity = self.settings.value("opacity", 45, type=int) / 100
         anchor = self.settings.value("anchor")
@@ -181,6 +226,7 @@ class Lilt(QObject):
         menu.addAction("Open log and settings", self.open_log)
         menu.addAction("Copy last take", lambda: self.takes and self.copy(self.takes[0]["text"]))
         menu.addSeparator()
+        menu.addAction(self.always_action)
         for name in ("screen", "live", "polish", "full", "autopaste", "idle"): menu.addAction(self.opt[name])
         menu.addSeparator()
         menu.addAction("Edit glossary", lambda: os.startfile(str(engine.glossary_file())))
@@ -267,6 +313,7 @@ class Lilt(QObject):
             return
         chunk = bytes(self.stream.readAll())
         if chunk: self.fed_at = time.monotonic()
+        if self.always and chunk: self.listen(chunk)
         if self.mode != "live":  # between takes: keep only the last 2 s, in memory
             self.ring.extend(chunk)
             del self.ring[:-PREROLL]
@@ -309,7 +356,7 @@ class Lilt(QObject):
         def call():
             try: answers.put((engine.transcribe(seg["audio"], prompt), ""))
             except ValueError as e: answers.put(("", str(e)[:90]))
-            except Exception: answers.put(("", "Connection failed."))
+            except Exception: answers.put(("", UNREACHABLE))
         def work():
             threading.Thread(target=call, daemon=True).start()
             try: text, err = answers.get(timeout=RESEND)
@@ -342,19 +389,22 @@ class Lilt(QObject):
             self.note("TOO QUIET", "nothing to send · try again")
             return
         self.mode, self.stopped = "busy", time.monotonic()
-        pcm, self.take = bytes(self.take), bytearray()
+        self.pcm, self.take = bytes(self.take), bytearray()
         if self.on("full"):
-            self.full = {"audio": engine.wav(pcm), "text": None, "err": ""}
+            self.full = {"audio": engine.wav(self.pcm), "text": None, "err": ""}
             self.transcribe_full()
-        threading.Thread(target=engine.keep, args=(pcm,), daemon=True).start()
+        threading.Thread(target=engine.keep, args=(self.pcm,), daemon=True).start()
         self.render()
         self.advance()
     def advance(self):
         """Polish once every phrase has answered or, with the full pass on, once that has. If it failed, use the phrases."""
         full = self.full
-        if self.raw or (full["text"] is None and not full["err"]): return
+        if self.raw or self.offline or (full["text"] is None and not full["err"]): return
         if not full["text"]:
             if any(s["text"] is None and not s["err"] for s in self.segs): return
+            if any(s["err"] == UNREACHABLE for s in self.segs):
+                self.go_local()
+                return
             if any(s["err"] for s in self.segs):
                 self.mode = "error"
                 self.render()
@@ -391,7 +441,7 @@ class Lilt(QObject):
         self.reset()
         self.paste(text) if paste else self.copy(text)
         tag = TAGS.get(take["mode"], "TEXT")
-        how = ("PASTED " if paste else "COPIED ") + ("RAW" if kind == "raw" else "· " + tag)
+        how = ("PASTED " if paste else "COPIED ") + {"raw": "RAW", "window": "WINDOW", "offline": "OFFLINE"}.get(kind, "· " + tag)
         self.flash("done", f"{how} · {take['secs']}s", text)
         self.log.refresh()
     def retry(self):
@@ -413,6 +463,7 @@ class Lilt(QObject):
         self.serial += 1
         self.watchdog.stop()
         self.segs, self.cur, self.take, self.mode = [], bytearray(), bytearray(), "idle"
+        self.pcm, self.offline = b"", False
         self.trigger.locked = self.trigger.pending = False
     def abort(self):
         if self.mode == "live":
@@ -423,6 +474,76 @@ class Lilt(QObject):
         uploaded = self.mode != "live"
         self.reset()
         self.flash("note", "DISCARDED", "result ignored" if uploaded else "nothing was sent", 1200)
+
+    # ---- always-on and on-device speech (local.py) ----------------------------
+    def toggle_always(self):
+        """Ctrl+Alt+\\: keep a transcript of the last 15 minutes, made on this machine as speech comes in, for Right
+        Alt to paste raw. Audio stays in memory; only a pasted window is saved, like a take."""
+        if self.mode != "idle": self.cancel()
+        self.always, self.gen = not self.always, self.gen + 1
+        self.window, self.lines, self.sent, self.gen_at = bytearray(), [], 0, 0
+        self.always_action.setChecked(self.always)
+        self.pill.always = self.always
+        if self.always: self.note("ALWAYS ON", "Right Alt pastes the last 15 minutes · Ctrl+Alt+\\ stops")
+        else: self.note("ALWAYS OFF", "its transcript and audio are discarded")
+    def listen(self, chunk):
+        self.local.send(op="audio", gen=self.gen, pcm=base64.b64encode(chunk).decode())
+        self.window.extend(chunk)
+        del self.window[:-WINDOW]
+        self.sent += len(chunk) // 2
+    def dump(self):
+        if self.mode != "idle": return
+        self.serial += 1
+        self.mode, self.stopped, self.raw = "busy", time.monotonic(), ""
+        hwnd = win.foreground()
+        self.ctx = {"app": win.process(hwnd) if hwnd else "", "mode": "default"}
+        self.local.send(op="flush", id=self.serial)
+        self.render()
+    def go_local(self):
+        """Core42 can't be reached: transcribe the take on the NPU, then clean it up on the GPU unless polish is off."""
+        self.offline = True
+        self.local.send(op="transcribe", id=self.serial, pcm=base64.b64encode(self.pcm).decode())
+        self.render()
+    def on_local(self, msg):
+        op, start = msg["op"], self.sent - len(self.window) // 2  # start: the window's first sample
+        if op == "segment":
+            if self.always and msg["gen"] == self.gen:
+                self.lines = [l for l in self.lines if l[1] > start] + [(self.gen_at + msg["start"], self.gen_at + msg["end"], msg["text"])]
+            return
+        if op in ("ready", "exit"): self.local.ready = op == "ready"
+        if op == "exit" and self.always:  # its replacement counts samples from zero again
+            self.gen, self.gen_at = self.gen + 1, self.sent
+        if self.mode != "busy" or not (self.always or self.offline) or msg.get("id", self.serial) != self.serial: return
+        if op == "exit" or msg.get("error"):
+            if self.always:
+                self.reset()
+                self.note("NOT PASTED", "on-device speech stopped · Right Alt tries again")
+            else:
+                self.offline, self.mode = False, "error"
+            self.render()
+        elif op == "flushed":
+            self.raw = " ".join(t for s, e, t in self.lines if e > start and t.strip())
+            if not self.raw:
+                self.reset()
+                self.note("NOTHING YET", "no speech in the last 15 minutes")
+                return
+            threading.Thread(target=engine.keep, args=(bytes(self.window),), daemon=True).start()
+            self.deliver(engine.plain(self.raw), "window")
+        elif op == "transcribed":
+            self.raw = msg["text"].strip()
+            if not self.raw:
+                self.reset()
+                self.note("NO WORDS", "nothing heard · try again")
+            elif not self.on("polish"):
+                self.deliver(engine.plain(self.raw), "offline")
+            else:
+                ctx = {k: v for k, v in self.ctx.items() if k != "image"}
+                self.local.send(op="cleanup", id=self.serial, raw=engine.substitute(self.raw), ctx=ctx)
+                self.render()
+        elif op == "cleaned":
+            self.deliver(msg["text"], "offline")
+        elif op == "ready":
+            self.render()
 
     # ---- output ------------------------------------------------------------
     def paste(self, text):
@@ -466,7 +587,11 @@ class Lilt(QObject):
             hint = "  ·  TAP TO END" if self.pill.lock else ""
             self.pill.show_state("live", f"● REC {s // 60:02}:{s % 60:02}  ·  {tag}{hint}", live)
         elif self.mode == "busy":
-            self.pill.show_state("busy", ("POLISHING" if self.raw else "TRANSCRIBING") + f"  ·  {tag}", live)
+            step = "POLISHING" if self.raw else "TRANSCRIBING"
+            if self.offline: step = "OFFLINE  ·  " + ("CLEANING UP" if self.raw else step)
+            if self.always: step = "PASTING THE LAST 15 MIN"
+            if (self.always or self.offline) and not self.local.ready: step = "LOADING ON-DEVICE SPEECH"
+            self.pill.show_state("busy", f"{step}  ·  {tag}", live)
         elif self.mode == "error":
             err = next((s["err"] for s in self.segs if s["err"]), "")
             self.pill.show_state("error", "NO SIGNAL  ·  R-ALT RETRY", err + " Esc drops it.")
@@ -481,6 +606,7 @@ class Lilt(QObject):
         self.reset()
         self.health.stop()
         self.close_mic()
+        self.local.stop()
         if self.hook: self.hook.close()
         win.release(win.RALT)
         if self.tray: self.tray.hide()

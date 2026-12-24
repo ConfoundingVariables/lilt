@@ -1,5 +1,5 @@
 """Offline checks: no network; the microphone is only opened to check it stays on. Run with Lilt closed: python verify.py"""
-import math, time, array, json, os, wave, tempfile
+import math, time, array, json, os, wave, tempfile, base64
 from pathlib import Path
 from unittest.mock import patch
 import lilt, engine, win
@@ -52,10 +52,10 @@ print("engine ok")
 
 # ---- trigger ----------------------------------------------------------------
 class Fake:
-    def __init__(self): self.mode, self.calls, self.takes = "idle", [], []
+    def __init__(self): self.mode, self.calls, self.takes, self.always = "idle", [], [], False
     def act(self, fn): fn()
     def __getattr__(self, n):
-        if n in ("start", "finish", "abort", "lock", "cancel", "retry", "swap_raw"):
+        if n in ("start", "finish", "abort", "lock", "cancel", "retry", "swap_raw", "dump", "toggle_always"):
             return lambda: self.calls.append(n)
         raise AttributeError(n)
 clock = [0.0]
@@ -110,6 +110,13 @@ f, t, later = trig(); f.mode = "live"
 assert t.key(win.ESC, D) and t.key(win.ESC, U) and f.calls == ["cancel"]
 f.mode = "idle"; assert not t.key(win.ESC, D)
 f.mode = "error"; t.key(R, D); t.key(R, U); assert f.calls == ["cancel", "retry"]
+f, t, later = trig(); holding.update({win.CTRL, win.ALT})
+assert t.key(win.BACKSLASH, D) and f.calls == ["toggle_always"]                  # Ctrl+Alt+\ toggles, unseen by the app
+f, t, later = trig(); holding.discard(win.ALT)
+t.key(R, D); assert t.key(win.BACKSLASH, D); t.key(R, U)
+assert f.calls == ["toggle_always"], f.calls                                     # Ctrl+Right Alt is never a take
+holding.clear(); f, t, later = trig(); f.always = True
+t.key(R, D); t.key(R, U); assert f.calls == ["dump"]                             # always-on: Right Alt pastes the window
 print("trigger ok")
 
 # ---- controller -------------------------------------------------------------
@@ -131,11 +138,12 @@ ctl.mic_ready = lambda: True
 ctl.context = lambda: setattr(ctl, "ctx", {"hwnd": 1, "app": "ms-teams.exe", "title": "Chat", "mode": "chat",
                                           "rules": "short", "clipboard": "", "image": None})
 calls, polished, pasted, copied, chords, kept = [], [], [], [], [], []
-fail = {"phrase": 0, "full": 0, "hang": 0}
+fail = {"phrase": 0, "full": 0, "hang": 0, "down": 0}
 def fake_transcribe(audio, prompt="", timeout=55):
     kind = "full" if audio is ctl.full["audio"] else "phrase"
     calls.append((kind, prompt, len(audio)))
     if fail[kind]: fail[kind] -= 1; raise ValueError(f"Simulated {kind} failure.")
+    if fail["down"]: fail["down"] -= 1; raise ConnectionError("Simulated network down.")
     if fail["hang"]: fail["hang"] -= 1; time.sleep(2); return "late"
     if kind == "full": return "whole take new paragraph all words"
     return f"part{sum(c[0] == 'phrase' for c in calls)} new paragraph"
@@ -228,6 +236,35 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
         ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl, ms=1500)
     assert len(sent("phrase")) == n + 2 and "late" not in polished[-1][0], polished[-1]  # ...so it is sent again
 
+    class Local:
+        ready, sent = True, []
+        def send(self, **m): self.sent.append(m)
+    ctl.local = local = Local()
+    fail["down"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish()                  # Core42 can't be reached...
+    for _ in range(100):
+        if local.sent: break
+        QTest.qWait(20)
+    req = local.sent[-1]; assert req["op"] == "transcribe" and len(base64.b64decode(req["pcm"])) == len(kept[-1])
+    ctl.on_local({"op": "transcribed", "id": req["id"], "text": "log seek is down new paragraph thanks"})
+    req = local.sent[-1]; assert req["op"] == "cleanup" and req["raw"].startswith("Logseq") and "image" not in req["ctx"]
+    ctl.on_local({"op": "cleaned", "id": req["id"], "text": "Logseq is down.\n\nThanks."})  # ...so it is done on this machine
+    assert pasted[-1] == "Logseq is down.\n\nThanks." and ctl.takes[0]["kind"] == "offline" and ctl.mode == "idle"
+
+    ctl.toggle_always(); assert ctl.always and ctl.pill.always                           # Ctrl+Alt+\
+    local.sent.clear()
+    with patch.object(lilt, "WINDOW", 32000):                                            # a 1 s window for the check
+        ctl.capture = ctl.stream = Mic(tone(1.5)); ctl.poll(); ctl.capture = ctl.stream = None
+    assert {m["op"] for m in local.sent} == {"audio"} and ctl.window == tone(1.5)[-32000:]  # in memory, transcribed on device
+    for start, text in ((0, "too old"), (12000, "log seek notes new paragraph next")):
+        ctl.on_local({"op": "segment", "gen": ctl.gen, "start": start, "end": start + 8000, "text": text})
+    ctl.on_local({"op": "segment", "gen": ctl.gen - 1, "start": 9000, "end": 9900, "text": "earlier session"})
+    k = len(kept); ctl.trigger.key(win.RALT, True); ctl.trigger.key(win.RALT, False)     # Right Alt pastes the window
+    assert local.sent[-1] == {"op": "flush", "id": ctl.serial} and ctl.mode == "busy"
+    ctl.on_local({"op": "flushed", "id": ctl.serial}); QTest.qWait(50)
+    assert pasted[-1] == "Logseq notes\n\nnext" and ctl.takes[0]["kind"] == "window", pasted[-1]
+    assert len(kept) == k + 1 and kept[-1] == tone(1.5)[-32000:]                         # and its audio is saved like a take
+    ctl.toggle_always(); assert not ctl.always and not ctl.window and not ctl.lines       # off: transcript and audio dropped
+
 with tempfile.TemporaryDirectory() as d, patch.object(engine, "RECORDINGS", Path(d) / "recordings"):
     engine.keep(tone(.5))
     (old,) = engine.RECORDINGS.glob("*.wav")
@@ -282,13 +319,13 @@ from PyQt5.QtGui import QPixmap, QPainter, QColor
 pill = ctl.pill
 shots = []
 samples = [math.sin(i / 5) * (0.4 + 0.6 * math.sin(i / 23)) for i in range(96)]
-for state, status, text in [("idle", "", ""),
+for state, status, text in [("idle", "", ""), ("always", "", ""),
                             ("live", "● REC 00:07  ·  CHAT", "tell Priya the report is due on Tuesday, no, Wednesday"),
                             ("busy", "POLISHING  ·  CODE", "tell Priya the report is due on Tuesday, no, Wednesday"),
                             ("done", "PASTED · CHAT · 1.8s", "Tell Priya the report is due on Wednesday."),
                             ("error", "NO SIGNAL  ·  R-ALT RETRY", "Core42 returned 503. Esc drops it.")]:
-    pill.lock = "LOCK" if state == "busy" else ""
-    pill.show_state(state, status, text)
+    pill.lock, pill.always = "LOCK" if state == "busy" else "", state == "always"
+    pill.show_state("idle" if state == "always" else state, status, text)
     pill.samples, pill.level, pill.phase = samples, .8, 1.1
     pill.e = pill.goal; pill.clock.stop(); pill.place()
     shots.append(pill.grab())

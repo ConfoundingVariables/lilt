@@ -16,7 +16,7 @@ user.GetForegroundWindow.restype = wintypes.HWND
 kernel.GetModuleHandleW.restype = wintypes.HMODULE
 kernel.OpenProcess.restype = wintypes.HANDLE
 
-RALT, LCTRL, ESC, KEY_Z, CTRL, KEY_V = 0xA5, 0xA2, 0x1B, 0x5A, 0x11, 0x56
+RALT, LCTRL, ESC, KEY_Z, CTRL, KEY_V, ALT, BACKSLASH = 0xA5, 0xA2, 0x1B, 0x5A, 0x11, 0x56, 0x12, 0xDC
 ALTGR_CTRL = 0x21D  # scan code of the Left Ctrl that AltGr layouts synthesise before Right Alt
 MODIFIERS = (0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)  # Left/Right Shift, Ctrl, Alt, Win
 EXTENDED = {0xA3, 0xA5, 0x5B, 0x5C}
