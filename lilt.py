@@ -99,13 +99,16 @@ class Trigger:
                 self.locked = False
                 self.ctl.act(self.ctl.finish)
         elif mode == "idle" and self.ctl.always:
-            self.ctl.act(self.ctl.dump)
+            return False
         elif mode == "idle":
             self.locked, self.started = False, True
             self.ctl.act(self.ctl.start)
             return False
         return True
     def release(self):
+        if self.ctl.always and self.ctl.mode == "idle":
+            self.ctl.act(self.ctl.dump)
+            return
         if not self.started: return
         if self.now() - self.down_at >= self.HOLD:
             self.started = False

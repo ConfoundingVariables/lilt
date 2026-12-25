@@ -116,7 +116,9 @@ f, t, later = trig(); holding.discard(win.ALT)
 t.key(R, D); assert t.key(win.BACKSLASH, D); t.key(R, U)
 assert f.calls == ["toggle_always"], f.calls                                     # Ctrl+Right Alt is never a take
 holding.clear(); f, t, later = trig(); f.always = True
-t.key(R, D); t.key(R, U); assert f.calls == ["dump"]                             # always-on: Right Alt pastes the window
+t.key(R, D); t.key(R, U); assert f.calls == ["dump"]                             # always-on: Right Alt pastes the window...
+t.key(R, D); t.key(0x09, D); t.key(0x09, U); t.key(R, U)
+assert f.calls == ["dump"] and (0x09, D) in sent_keys                            # ...but Right Alt+Tab only switches windows
 print("trigger ok")
 
 # ---- controller -------------------------------------------------------------
