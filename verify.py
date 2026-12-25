@@ -244,15 +244,25 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
         ready, sent = True, []
         def send(self, **m): self.sent.append(m)
     ctl.local = local = Local()
-    fail["down"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish()                  # Core42 can't be reached...
-    for _ in range(100):
-        if local.sent: break
-        QTest.qWait(20)
-    req = local.sent[-1]; assert req["op"] == "transcribe" and len(base64.b64decode(req["pcm"])) == len(kept[-1])
+    def offline_take():                                                                 # Core42 can't be reached...
+        local.sent.clear(); fail["down"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish()
+        for _ in range(100):
+            if local.sent: break
+            QTest.qWait(20)
+        return local.sent[-1]
+    req = offline_take(); assert req["op"] == "transcribe" and len(base64.b64decode(req["pcm"])) == len(kept[-1])
     ctl.on_local({"op": "transcribed", "id": req["id"], "text": "log seek is down new paragraph thanks"})
     req = local.sent[-1]; assert req["op"] == "cleanup" and req["raw"].startswith("Logseq") and "image" not in req["ctx"]
     ctl.on_local({"op": "cleaned", "id": req["id"], "text": "Logseq is down.\n\nThanks."})  # ...so it is done on this machine
     assert pasted[-1] == "Logseq is down.\n\nThanks." and ctl.takes[0]["kind"] == "offline" and ctl.mode == "idle"
+    take = offline_take()["id"]
+    with patch.object(lilt, "OFFLINE_WAIT", 0):                                          # cleanup is slow, or still loading...
+        ctl.on_local({"op": "transcribed", "id": take, "text": "log seek is down"})
+    wait(ctl); ctl.on_local({"op": "cleaned", "id": take, "text": "late"})
+    assert ctl.takes[0]["kind"] == "raw" and pasted[-1] == ctl.takes[0]["raw"] == "Logseq is down"  # ...so plain goes in
+    take = offline_take()["id"]; ctl.on_local({"op": "transcribed", "id": take, "text": "log seek is up"})
+    ctl.on_local({"op": "cleaned", "id": take, "error": "CL_OUT_OF_RESOURCES"})           # cleanup fails...
+    assert ctl.mode == "idle" and ctl.takes[0]["kind"] == "raw" and pasted[-1] == "Logseq is up"  # ...so plain goes in at once
 
     ctl.toggle_always(); assert ctl.always and ctl.pill.always                           # Ctrl+Alt+\
     local.sent.clear()

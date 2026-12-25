@@ -13,6 +13,7 @@ TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
 PREROLL = 2 * 32000  # bytes: the last 2 s of 16 kHz 16-bit mono, prepended to each take
 RESEND = 3.0  # seconds; a phrase normally comes back in about 1 s
 PHRASE = 3000  # ms of speech a phrase needs before a pause can end it
+OFFLINE_WAIT = 4000  # ms offline cleanup may take, plus 50 ms a word, before the plain transcript goes in
 WINDOW = 15 * 60 * 32000  # bytes: the last 15 minutes, which always-on keeps in memory
 UNREACHABLE = "Connection failed."
 LOCAL_PYTHON = Path(r"C:\tmp\0_Work\stt-offline\.venv\Scripts\python.exe")
@@ -123,8 +124,9 @@ class Trigger:
             self.ctl.abort()
 
 class Local(QObject):
-    """local.py, the on-device speech process. The first message starts it; it exits by itself after ten idle
-    minutes, so its models hold memory only while in use, and the next message starts it again."""
+    """local.py, the on-device speech process. The first message starts it. It exits by itself after ten idle
+    minutes, so its models hold memory only while in use, or after a failed cleanup; the next message starts it again.
+    A message sent as it exits is dropped, and the {"op": "exit"} reply that follows fails whatever waited on it."""
     reply = pyqtSignal(object)
     def __init__(self):
         super().__init__()
@@ -140,7 +142,7 @@ class Local(QObject):
             self.proc.stdin.write((json.dumps(msg) + "\n").encode())
             self.proc.stdin.flush()
         except OSError:
-            pass  # it is exiting; its "exit" reply fails whatever waited on it
+            pass
     def read(self, proc):
         for line in proc.stdout:
             self.reply.emit(json.loads(line))
@@ -522,6 +524,8 @@ class Lilt(QObject):
             if self.always:
                 self.reset()
                 self.note("NOT PASTED", "on-device speech stopped · Right Alt tries again")
+            elif self.raw:
+                self.deliver(engine.plain(self.raw), "raw")
             else:
                 self.offline, self.mode = False, "error"
             self.render()
@@ -543,6 +547,7 @@ class Lilt(QObject):
             else:
                 ctx = {k: v for k, v in self.ctx.items() if k != "image"}
                 self.local.send(op="cleanup", id=self.serial, raw=engine.substitute(self.raw), ctx=ctx)
+                self.watchdog.start(OFFLINE_WAIT + 50 * len(self.raw.split()))
                 self.render()
         elif op == "cleaned":
             self.deliver(msg["text"], "offline")

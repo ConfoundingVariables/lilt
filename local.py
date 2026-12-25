@@ -2,7 +2,8 @@
 iGPU, which cleans up takes when Core42 can't be reached. It runs in its own process on the stt-offline venv, which has
 OpenVINO, onnx-asr and sherpa-onnx, and reuses the speech threads' code: run_parakeet.py with the fp16 encoder (int8
 breaks on the NPU for short audio) and the lost-sentence check dropped() from bench_cleanup.py. Lilt starts it when
-always-on is turned on or a take can't reach Core42; it exits after IDLE seconds with nothing to do.
+always-on is turned on or a take can't reach Core42; it exits after IDLE seconds with nothing to do, or after a failed
+cleanup.
 
 Lilt writes JSON lines to stdin, with audio as base64 16 kHz 16-bit mono:
   {"op": "audio", "gen": g, "pcm": ...}                 always-on audio. Each phrase the VAD ends comes back as
@@ -123,3 +124,5 @@ while True:
         print(f"{op} failed: {e!r}", flush=True)
         if reply:
             send(op=reply, id=msg["id"], error=repr(e)[:200])
+        if op == "cleanup":
+            break  # after a GPU error the driver may hang later calls, so Lilt starts a fresh process next time
