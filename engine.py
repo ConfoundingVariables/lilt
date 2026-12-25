@@ -23,7 +23,7 @@ def wav(pcm):
         f.writeframes(pcm)
     return data.getvalue()
 
-_idle = []  # (connection, when it last answered), newest last. A new connection takes 0.3 to 5 s on this network.
+_idle = []  # (connection, when it was last used), newest last. A new connection takes 0.3 to 5 s on this network.
 STALE = 100  # seconds; Core42 closes connections idle for about 200 s
 
 def connection():

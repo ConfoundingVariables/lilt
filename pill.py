@@ -49,7 +49,7 @@ class Pill(QWidget):
         self.setGeometry(int(self.anchor.x() - w / 2 - M), int(self.anchor.y() - h - M), int(w + 2 * M), int(h + 2 * M))
         resting = self.state == "idle" and self.e < .01
         self.setWindowOpacity(1.0 if self.hover or not resting else self.idle_opacity)
-        visible = not resting or self.show_idle or self.always  # always-on is never hidden: it is listening
+        visible = not resting or self.show_idle or self.always
         if visible and not self.isVisible(): self.show()
         elif not visible and self.isVisible(): self.hide()
 

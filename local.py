@@ -1,6 +1,6 @@
 """On-device speech for Lilt: Parakeet TDT 0.6B v3 on the NPU, Silero VAD on one CPU thread, and Qwen3.5-9B on the
 iGPU, which cleans up takes when Core42 can't be reached. It runs in its own process on the stt-offline venv, which has
-OpenVINO, onnx-asr and sherpa-onnx, and reuses the speech threads' code: run_parakeet.py with the fp16 encoder (int8
+OpenVINO, onnx-asr and sherpa-onnx, and imports STT and NPU scripts: run_parakeet.py with the fp16 encoder (int8
 breaks on the NPU for short audio) and the lost-sentence check dropped() from bench_cleanup.py. Lilt starts it when
 always-on is turned on or a take can't reach Core42; it exits after IDLE seconds with nothing to do, or after a failed
 cleanup.
@@ -12,7 +12,7 @@ Lilt writes JSON lines to stdin, with audio as base64 16 kHz 16-bit mono:
   {"op": "flush", "id": n}                              ends the phrase in progress, then {"op": "flushed", "id": n}
   {"op": "transcribe", "id": n, "pcm": ...}             -> {"op": "transcribed", "id": n, "text": ...}
   {"op": "cleanup", "id": n, "raw": ..., "ctx": {...}}  -> {"op": "cleaned", "id": n, "text": ..., "guard": bool}
-It writes {"op": "ready"} once Parakeet and the VAD are loaded. A failed request comes back with "error" set."""
+It writes {"op": "ready"} once Parakeet is loaded. A failed request comes back with "error" set."""
 import argparse, base64, json, queue, sys, threading
 from pathlib import Path
 import numpy as np
@@ -75,7 +75,7 @@ class Stream:
             self.vad.pop()
 
 def local_llm():
-    """engine.post answered by CLEANUP on the iGPU with thinking off, as the speech thread's polish.py runs it.
+    """engine.post answered by CLEANUP on the iGPU with thinking off, as STT's scripts/polish.py runs it.
     Qwen3.5 ships as a vision model, and its multi-token-prediction head drafts tokens, which decodes about 1.5 times
     faster with identical text. That path needs prefix caching off and two sequence slots."""
     import openvino_genai as genai

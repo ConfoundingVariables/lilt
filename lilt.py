@@ -166,7 +166,7 @@ class Lilt(QObject):
         self.segs, self.cur, self.ctx, self.raw = [], bytearray(), {}, ""
         self.full = {"audio": b"", "text": None, "err": ""}
         self.pcm, self.offline = b"", False
-        self.always, self.gen, self.gen_at, self.sent = False, 0, 0, 0
+        self.always, self.gen, self.gen_start, self.sent = False, 0, 0, 0
         self.window, self.lines = bytearray(), []
         self.local = Local()
         self.local.reply.connect(self.on_local)
@@ -354,8 +354,8 @@ class Lilt(QObject):
         self.segs.append({"audio": engine.wav(pcm), "text": None, "err": ""})
         self.transcribe(len(self.segs) - 1)
     def transcribe(self, i):
-        """A phrase not back after RESEND seconds is sent again, and the first answer wins: now and then one request
-        hangs for most of a minute while others answer in a second."""
+        """A phrase not back after RESEND seconds is sent again, and the first successful answer wins: now and then
+        one request hangs for most of a minute while others answer in a second."""
         serial, seg = self.serial, self.segs[i]
         prompt = engine.whisper_prompt(" ".join(s["text"] or "" for s in self.segs[:i]))
         answers = queue.Queue()
@@ -403,7 +403,8 @@ class Lilt(QObject):
         self.render()
         self.advance()
     def advance(self):
-        """Polish once every phrase has answered or, with the full pass on, once that has. If it failed, use the phrases."""
+        """Polish once every phrase has answered or, with the full pass on, once that has. If the full pass failed, use
+        the phrases; if a phrase could not reach Core42, hand the take to go_local."""
         full = self.full
         if self.raw or self.offline or (full["text"] is None and not full["err"]): return
         if not full["text"]:
@@ -487,7 +488,7 @@ class Lilt(QObject):
         Alt to paste raw. Audio stays in memory; only a pasted window is saved, like a take."""
         if self.mode != "idle": self.cancel()
         self.always, self.gen = not self.always, self.gen + 1
-        self.window, self.lines, self.sent, self.gen_at = bytearray(), [], 0, 0
+        self.window, self.lines, self.sent, self.gen_start = bytearray(), [], 0, 0
         self.always_action.setChecked(self.always)
         self.pill.always = self.always
         if self.always: self.note("ALWAYS ON", "Right Alt pastes the last 15 minutes · Ctrl+Alt+\\ stops")
@@ -511,14 +512,14 @@ class Lilt(QObject):
         self.local.send(op="transcribe", id=self.serial, pcm=base64.b64encode(self.pcm).decode())
         self.render()
     def on_local(self, msg):
-        op, start = msg["op"], self.sent - len(self.window) // 2  # start: the window's first sample
+        op, window_start = msg["op"], self.sent - len(self.window) // 2
         if op == "segment":
             if self.always and msg["gen"] == self.gen:
-                self.lines = [l for l in self.lines if l[1] > start] + [(self.gen_at + msg["start"], self.gen_at + msg["end"], msg["text"])]
+                self.lines = [l for l in self.lines if l[1] > window_start] + [(self.gen_start + msg["start"], self.gen_start + msg["end"], msg["text"])]
             return
         if op in ("ready", "exit"): self.local.ready = op == "ready"
-        if op == "exit" and self.always:  # its replacement counts samples from zero again
-            self.gen, self.gen_at = self.gen + 1, self.sent
+        if op == "exit" and self.always:
+            self.gen, self.gen_start = self.gen + 1, self.sent
         if self.mode != "busy" or not (self.always or self.offline) or msg.get("id", self.serial) != self.serial: return
         if op == "exit" or msg.get("error"):
             if self.always:
@@ -530,7 +531,7 @@ class Lilt(QObject):
                 self.offline, self.mode = False, "error"
             self.render()
         elif op == "flushed":
-            self.raw = " ".join(t for s, e, t in self.lines if e > start and t.strip())
+            self.raw = " ".join(t for s, e, t in self.lines if e > window_start and t.strip())
             if not self.raw:
                 self.reset()
                 self.note("NOTHING YET", "no speech in the last 15 minutes")

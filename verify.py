@@ -1,4 +1,5 @@
-"""Offline checks: no network; the microphone is only opened to check it stays on. Run with Lilt closed: python verify.py"""
+"""Offline checks: no network, and your saved settings are left alone; the microphone is only opened to check it stays
+on. Run with Lilt closed: python verify.py"""
 import math, time, array, json, os, wave, tempfile, base64
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from PyQt5.QtCore import QSettings
 
 ROOT = Path(__file__).resolve().parent
 a = lilt.app()
-settings_dir = tempfile.TemporaryDirectory()  # the checks flip options, so keep them out of the user's saved settings
+settings_dir = tempfile.TemporaryDirectory()
 lilt.QSettings = lambda *_: QSettings(settings_dir.name + "/lilt.ini", QSettings.IniFormat)
 
 # ---- engine -----------------------------------------------------------------
@@ -168,7 +169,7 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
      patch.object(engine, "keep", kept.append), patch.object(engine, "warm", lambda: None), \
      patch.object(win, "foreground", lambda: 999), patch.object(win, "typable", lambda h, own=(): True), \
      patch.object(win, "chord", lambda *k: chords.append(k)):
-    speech = tone(lilt.PHRASE / 1000 + .2)                                             # just enough for a phrase
+    speech = tone(lilt.PHRASE / 1000 + .2)
     ctl.start(); feed(ctl, quiet(.5) + speech + quiet(.8))
     QTest.qWait(150)
     assert len(ctl.segs) == 1 and "part1" in ctl.pill.text and ctl.pill.state == "live"   # live words after a pause
@@ -266,7 +267,7 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
 
     ctl.toggle_always(); assert ctl.always and ctl.pill.always                           # Ctrl+Alt+\
     local.sent.clear()
-    with patch.object(lilt, "WINDOW", 32000):                                            # a 1 s window for the check
+    with patch.object(lilt, "WINDOW", 32000):
         ctl.capture = ctl.stream = Mic(tone(1.5)); ctl.poll(); ctl.capture = ctl.stream = None
     assert {m["op"] for m in local.sent} == {"audio"} and ctl.window == tone(1.5)[-32000:]  # in memory, transcribed on device
     for start, text in ((0, "too old"), (12000, "log seek notes new paragraph next")):
