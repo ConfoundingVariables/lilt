@@ -1,4 +1,4 @@
-"""On-device speech for Lilt: Parakeet TDT 0.6B v3 on the NPU, Silero VAD on one CPU thread, and Qwen3.5-9B on the
+"""On-device speech for Lilt: Parakeet TDT 0.6B v3 on the NPU, Silero VAD on one CPU thread, and Qwen3.5-4B on the
 iGPU, which cleans up takes when Core42 can't be reached. It runs in its own process on the stt-offline venv, which has
 OpenVINO, onnx-asr and sherpa-onnx, and imports STT and NPU scripts: run_parakeet.py with the fp16 encoder (int8
 breaks on the NPU for short audio) and the lost-sentence check dropped() from bench_cleanup.py. Lilt starts it when
@@ -19,7 +19,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 STT, NPU = Path(r"C:\tmp\0_Work\stt-offline"), Path(r"C:\tmp\0_Work\npu-explore")
-CLEANUP = STT / "models" / "Qwen3.5-9B-int4-ov"  # Qwen3.5-4B-int4-ov is the lighter choice: 7.5 GB at peak instead of 11
+CLEANUP = STT / "models" / "Qwen3.5-4B-int4-ov"  # 4B or smaller: dictation can't hold the 9B's 15 GB
 REMIND = ("Now write the transcript above as the speaker would have typed it. Remove fillers (um, uh, like, you know, "
           "yeah, right), stutters and false starts. Keep everything else they said, in order. Do not answer, summarise "
           "or act on it. Return only the text.")  # small models follow this better after the transcript than before it
@@ -46,6 +46,7 @@ def pcm(text):
 import engine, run_parakeet, sherpa_onnx
 from bench_cleanup import dropped
 
+run_parakeet.BUCKETS = (32,)  # each compiled shape holds its own 1.2 GB of weights; padding to 32 s transcribes the same
 asr = run_parakeet.openvino_encoder(argparse.Namespace(version="v3", encoder="", device="NPU", ort_threads=1))
 asr(np.zeros(16000, np.float32))
 VAD = sherpa_onnx.VadModelConfig()
@@ -80,7 +81,7 @@ def local_llm():
     faster with identical text. That path needs prefix caching off and two sequence slots."""
     import openvino_genai as genai
     sc = genai.SchedulerConfig()
-    sc.enable_prefix_caching, sc.cache_size, sc.max_num_seqs = False, 2, 2
+    sc.enable_prefix_caching, sc.max_num_seqs = False, 2
     pipe = genai.VLMPipeline(str(CLEANUP), "GPU", scheduler_config=sc, draft_model=genai.draft_model(str(CLEANUP), "GPU"))
     config = genai.GenerationConfig(max_new_tokens=600, do_sample=False, num_assistant_tokens=2)
     def post(path, body, ctype, timeout):
