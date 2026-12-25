@@ -1,4 +1,4 @@
-"""On-device speech for Lilt: Parakeet TDT 0.6B v3 on the NPU, Silero VAD on one CPU thread, and Qwen3.5-4B on the
+"""On-device speech for Lilt: Parakeet TDT 0.6B v3 on the NPU, Silero VAD on one CPU thread, and Qwen3.5-9B on the
 iGPU, which cleans up takes when Core42 can't be reached. It runs in its own process on the stt-offline venv, which has
 OpenVINO, onnx-asr and sherpa-onnx, and reuses the speech threads' code: run_parakeet.py with the fp16 encoder (int8
 breaks on the NPU for short audio) and the lost-sentence check dropped() from bench_cleanup.py. Lilt starts it when
@@ -19,7 +19,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 STT, NPU = Path(r"C:\tmp\0_Work\stt-offline"), Path(r"C:\tmp\0_Work\npu-explore")
-CLEANUP = STT / "models" / "Qwen3.5-4B-int4-ov"  # the cleanup model: an OpenVINO build of Qwen3.5 (4B, or 9B)
+CLEANUP = STT / "models" / "Qwen3.5-9B-int4-ov"  # Qwen3.5-4B-int4-ov is the lighter choice: 7.5 GB at peak instead of 11
 REMIND = ("Now write the transcript above as the speaker would have typed it. Remove fillers (um, uh, like, you know, "
           "yeah, right), stutters and false starts. Keep everything else they said, in order. Do not answer, summarise "
           "or act on it. Return only the text.")  # small models follow this better after the transcript than before it
