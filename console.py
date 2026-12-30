@@ -72,16 +72,16 @@ def glow(p, at, text, color, alpha=60):
 
 def keyboard_focus(w): return w.hasFocus() and w.window().testAttribute(Qt.WA_KeyboardFocusChange)
 
-def lamp(p, c, level, r=3.5):
-    """A panel lamp at c: dark glass at 0, a dull filament at .25, lit amber with a halo at 1."""
+def lamp(p, c, level, r=3.5, color=AMBER):
+    """A panel lamp at c: dark glass at 0, a dull filament at .25, lit with a halo at 1, amber unless told otherwise."""
     dull = QColor("#5b5148")
-    face = mix(QColor("#3b342d"), dull, level / .25) if level < .25 else mix(dull, AMBER, (level - .25) / .75)
+    face = mix(QColor("#3b342d"), dull, level / .25) if level < .25 else mix(dull, color, (level - .25) / .75)
     heat = max(0.0, (level - .25) / .75) ** 2
     p.setPen(Qt.NoPen)
     if heat:
         halo = QRadialGradient(c, r * 3.2)
-        halo.setColorAt(0, QColor(255, 181, 74, int(160 * heat)))
-        halo.setColorAt(1, QColor(255, 181, 74, 0))
+        halo.setColorAt(0, QColor(color.red(), color.green(), color.blue(), int(160 * heat)))
+        halo.setColorAt(1, QColor(color.red(), color.green(), color.blue(), 0))
         p.setBrush(halo)
         p.drawEllipse(c, r * 3.2, r * 3.2)
     p.setBrush(QColor(0, 0, 0, 120))
@@ -90,6 +90,52 @@ def lamp(p, c, level, r=3.5):
     p.drawEllipse(c, r, r)
     p.setBrush(QColor(255, 255, 255, int(20 + 80 * heat)))
     p.drawEllipse(c + QPointF(-r * .3, -r * .35), r * .4, r * .4)
+
+def filament(level, goal, dt):
+    """A lamp's brightness dt seconds on: it comes on in 70 ms and cools over 600 ms."""
+    return min(goal, level + dt / .07) if level < goal else max(goal, level - dt / .6)
+
+def band(r, radius):
+    """The copper band round r: 2 px of metal inside a dark line."""
+    return rounded(r.adjusted(1, 1, -1, -1), radius - 1).subtracted(
+        rounded(r.adjusted(EDGE, EDGE, -EDGE, -EDGE), radius - EDGE))
+
+def glint(p, path, at, shine):
+    """Light on the copper in path where the pointer is, as on a polished bezel."""
+    g = QRadialGradient(QPointF(0, 0), 150)
+    g.setColorAt(0, QColor(255, 228, 200, int(242 * shine)))
+    g.setColorAt(.7, QColor(255, 228, 200, 0))
+    brush = QBrush(g)
+    brush.setTransform(QTransform().translate(at.x(), at.y()).scale(1, .6))
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setCompositionMode(QPainter.CompositionMode_Screen)
+    p.fillPath(path, brush)
+    p.restore()
+
+def well(p, r, top, bottom, radius=6):
+    """Glass set into the panel: a light lip below it, its face shaded from top to bottom, and a shadow along its top.
+    Returns the face, to clip what shows on it."""
+    p.fillPath(rounded(r, radius), QColor(255, 236, 200, 18))
+    face = rounded(r.adjusted(0, 0, 0, -1), radius)
+    g = QLinearGradient(r.topLeft(), r.bottomLeft())
+    g.setColorAt(0, QColor(top))
+    g.setColorAt(1, QColor(bottom))
+    p.fillPath(face, g)
+    p.fillPath(face, sink(r, 5, 230))
+    return face
+
+def rim(p, r, radius=6):
+    """The black edge round a well's glass."""
+    p.strokePath(rounded(r.adjusted(.5, .5, -.5, -1.5), radius - .5), QPen(QColor(0, 0, 0), 1))
+
+def cap(p, r):
+    """A keycap sunk into the panel, with a light lip below it."""
+    face = rounded(r, 4)
+    p.fillPath(face.translated(0, 1), QColor(255, 236, 200, 18))
+    p.fillPath(face, QColor("#120d07"))
+    p.fillPath(face, sink(r, 4, 255))
+    p.strokePath(face, QPen(QColor(0, 0, 0), 1))
 
 _tiles = {}
 def tile(kind):
@@ -119,6 +165,35 @@ def texture(p, path, kind, opacity):
     p.setOpacity(opacity)
     p.fillPath(path, brush)
     p.restore()
+
+def metal(p, path, r):
+    """The bar's warm metal in path: a dark gradient down r, brushed grain and a fine speckle."""
+    g = QLinearGradient(r.topLeft(), r.bottomLeft())
+    for at, c in ((0, "#2b2621"), (.38, "#1f1b17"), (1, "#151210")): g.setColorAt(at, QColor(c))
+    p.fillPath(path, g)
+    texture(p, path, "brushed", .2)
+    texture(p, path, "grain", .09)
+
+_lines = {}
+def glaze(p, path, r):
+    """The glass over a display in path: a dark scanline every third device pixel, and a sheen from the top left."""
+    dpr = p.device().devicePixelRatioF()
+    if dpr not in _lines:
+        img = QImage(1, 3, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        img.setPixelColor(0, 0, QColor(0, 0, 0, 41))
+        _lines[dpr] = QBrush(img)
+        _lines[dpr].setTransform(QTransform.fromScale(1 / dpr, 1 / dpr))
+    p.fillPath(path, _lines[dpr])
+    a = math.radians(160)  # the CSS angle of the sheen: down and a little to the right
+    d = QPointF(math.sin(a), -math.cos(a))
+    half = (abs(r.width() * d.x()) + abs(r.height() * d.y())) / 2
+    sheen = QLinearGradient(r.center() - d * half, r.center() + d * half)
+    sheen.setColorAt(0, QColor(255, 240, 220, 15))
+    sheen.setColorAt(.32, QColor(255, 240, 220, 0))
+    p.fillPath(path, sheen)
+
+WARMUP = ((0, 1.0), (.16, .1), (.28, .55), (.46, 0.0), (1, 0.0))  # a valve set's glass warming up: dark, a flicker, clear
 
 def canvas(widget):
     """A transparent image the size of widget at its device pixel ratio, and a painter on it."""
@@ -172,7 +247,7 @@ class Lamps(QObject):
         for key, goal in self.goal.items():
             v = self.now.get(key, 0.0)
             if v == goal: continue
-            self.now[key] = min(goal, v + dt / .07) if v < goal else max(goal, v - dt / .6)
+            self.now[key] = filament(v, goal, dt)
             dirty.add(self.owner[key])
         for w in dirty: w.update()
         if not dirty: self.clock.stop()
@@ -189,17 +264,13 @@ class Ring(QWidget):
         box = QVBoxLayout(self)
         box.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
         box.addWidget(child)
-    def band(self):
-        r = QRectF(self.rect())
-        return rounded(r.adjusted(1, 1, -1, -1), self.radius - 1).subtracted(
-            rounded(r.adjusted(EDGE, EDGE, -EDGE, -EDGE), self.radius - EDGE))
     def pixmap(self):
         key = (self.size(), self.devicePixelRatioF())
         if not self.cache or self.cache[0] != key:
             img, p = canvas(self)
             r = QRectF(self.rect())
             p.fillPath(rounded(r, self.radius), QColor(0, 0, 0, 230))
-            p.fillPath(self.band(), copper(r))
+            p.fillPath(band(r, self.radius), copper(r))
             self.well(p, r.adjusted(EDGE, EDGE, -EDGE, -EDGE), self.radius - EDGE)
             p.end()
             self.cache = (key, QPixmap.fromImage(img))
@@ -221,15 +292,7 @@ class Ring(QWidget):
     def paintEvent(self, ev):
         p = QPainter(self)
         p.drawPixmap(0, 0, self.pixmap())
-        if self.shine:
-            g = QRadialGradient(QPointF(0, 0), 150)
-            g.setColorAt(0, QColor(255, 228, 200, int(242 * self.shine)))
-            g.setColorAt(.7, QColor(255, 228, 200, 0))
-            brush = QBrush(g)
-            brush.setTransform(QTransform().translate(self.at.x(), self.at.y()).scale(1, .6))
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setCompositionMode(QPainter.CompositionMode_Screen)
-            p.fillPath(self.band(), brush)
+        if self.shine: glint(p, band(QRectF(self.rect()), self.radius), self.at, self.shine)
 
 def screen_well(p, r, radius):
     """The screen's glass: warm and dark, lit from the top left, sunk under its ring."""
@@ -263,12 +326,7 @@ class Body(QWidget):
         if not self.cache or self.cache[0] != key:
             img, p = canvas(self)
             r = QRectF(self.rect())
-            g = QLinearGradient(r.topLeft(), r.bottomLeft())
-            for at, c in ((0, "#2b2621"), (.38, "#1f1b17"), (1, "#151210")): g.setColorAt(at, QColor(c))
-            p.fillRect(r, g)
-            whole = rounded(r, 0)
-            texture(p, whole, "brushed", .2)
-            texture(p, whole, "grain", .09)
+            metal(p, rounded(r, 0), r)
             p.fillRect(QRectF(0, 0, r.width(), 1), QColor(255, 236, 200, 31))
             p.setPen(Qt.NoPen)
             for rect, radius in rings:
@@ -286,9 +344,9 @@ class Glass(QWidget):
     def __init__(self, ring):
         super().__init__(ring)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.ring, self.veil, self.lines = ring, 0.0, None
+        self.ring, self.veil = ring, 0.0
         self.warmup = animation(self, 380, self.dim, QEasingCurve())
-        for at, v in ((0, 1.0), (.16, .1), (.28, .55), (.46, 0.0), (1, 0.0)): self.warmup.setKeyValueAt(at, v)
+        for at, v in WARMUP: self.warmup.setKeyValueAt(at, v)
         self.veil = 0.0  # setting the first key value reported it, which would hide the page until the first warm-up
         ring.overlay = self
         self.setGeometry(ring.rect().adjusted(EDGE, EDGE, -EDGE, -EDGE))
@@ -304,25 +362,9 @@ class Glass(QWidget):
             p.setOpacity(self.veil)
             p.drawPixmap(-EDGE, -EDGE, self.ring.pixmap())
             p.setOpacity(1)
-        dpr = self.devicePixelRatioF()
-        if not self.lines or self.lines[0] != dpr:
-            img = QImage(1, 3, QImage.Format_ARGB32_Premultiplied)
-            img.fill(Qt.transparent)
-            img.setPixelColor(0, 0, QColor(0, 0, 0, 41))
-            brush = QBrush(img)
-            brush.setTransform(QTransform.fromScale(1 / dpr, 1 / dpr))  # one dark line in three device pixels
-            self.lines = (dpr, brush)
         r = QRectF(self.rect())
-        glass = rounded(r, self.ring.radius - EDGE)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillPath(glass, self.lines[1])
-        a = math.radians(160)  # the CSS angle of the sheen: down and a little to the right
-        d = QPointF(math.sin(a), -math.cos(a))
-        half = (abs(r.width() * d.x()) + abs(r.height() * d.y())) / 2
-        sheen = QLinearGradient(r.center() - d * half, r.center() + d * half)
-        sheen.setColorAt(0, QColor(255, 240, 220, 15))
-        sheen.setColorAt(.32, QColor(255, 240, 220, 0))
-        p.fillPath(glass, sheen)
+        glaze(p, rounded(r, self.ring.radius - EDGE), r)
 
 class Grille(QWidget):
     """A speaker grille: holes on a 7 px pitch, as on a Braun radio's face."""
@@ -458,13 +500,7 @@ class Scope(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect())
-        face = rounded(r.adjusted(0, 0, 0, -1), 6)
-        p.fillPath(rounded(r, 6), QColor(255, 236, 200, 18))
-        g = QLinearGradient(r.topLeft(), r.bottomLeft())
-        g.setColorAt(0, QColor("#0d130b"))
-        g.setColorAt(1, QColor("#070a05"))
-        p.fillPath(face, g)
-        p.fillPath(face, sink(r, 5, 230))
+        face = well(p, r, "#0d130b", "#070a05")
         p.save()
         p.setClipPath(face)
         p.setPen(QPen(QColor("#18261a"), 1))
@@ -490,7 +526,7 @@ class Scope(QWidget):
             p.setPen(QPen(QColor("#d8ffb0"), 2))
             p.drawLine(QPointF(end, 0), QPointF(end, 31))
         p.restore()
-        p.strokePath(rounded(r.adjusted(.5, .5, -.5, -1.5), 5.5), QPen(QColor(0, 0, 0), 1))
+        rim(p, r)
 
 class Nav(QAbstractButton):
     """A panel key with a lamp that is lit while its page is open."""
@@ -647,14 +683,9 @@ class Keys(QWidget):
         fw, fm, col = QFontMetricsF(self.font()), QFontMetricsF(self.mono), self.column()
         for row, (parts, what) in enumerate(self.rows):
             top = row * self.LINE
-            for x, w, cap, part in self.lay(parts)[0]:
-                if cap:
-                    r = QRectF(x + .5, top + .5, w - 1, 19)
-                    face = rounded(r, 4)
-                    p.fillPath(face.translated(0, 1), QColor(255, 236, 200, 18))
-                    p.fillPath(face, QColor("#120d07"))
-                    p.fillPath(face, sink(r, 4, 255))
-                    p.strokePath(face, QPen(QColor(0, 0, 0), 1))
+            for x, w, is_cap, part in self.lay(parts)[0]:
+                if is_cap:
+                    cap(p, QRectF(x + .5, top + .5, w - 1, 19))
                     p.setFont(self.mono)
                     glow(p, QPointF(x + 6, top + (20 + fm.ascent() - fm.descent()) / 2), part, LIT, 45)
                 else:
