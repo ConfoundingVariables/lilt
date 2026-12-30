@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent
 a = lilt.app()
 settings_dir = tempfile.TemporaryDirectory()
 lilt.QSettings = lambda *_: QSettings(settings_dir.name + "/lilt.ini", QSettings.IniFormat)
+history_dir = tempfile.TemporaryDirectory()  # your take history is left alone too
+engine.HISTORY = Path(history_dir.name)
 
 # ---- engine -----------------------------------------------------------------
 terms, subs, hints = engine.glossary()
@@ -53,7 +55,7 @@ print("engine ok")
 
 # ---- trigger ----------------------------------------------------------------
 class Fake:
-    def __init__(self): self.mode, self.calls, self.takes, self.always = "idle", [], [], False
+    def __init__(self): self.mode, self.calls, self.last, self.always = "idle", [], None, False
     def act(self, fn): fn()
     def __getattr__(self, n):
         if n in ("start", "finish", "abort", "lock", "cancel", "retry", "swap_raw", "dump", "toggle_always"):
@@ -104,7 +106,7 @@ assert f.calls == ["start", "cancel"] and not sent_keys, (f.calls, sent_keys)
 f, t, later = trig(); clock[0] = 0
 t.key(R, D); t.key(0x09, D); holding.discard(R); t.key(0x43, D); assert not t.down  # Alt+Tab's release went to an elevated app
 holding.clear()
-f, t, later = trig(); f.takes = [1]; sent_keys.clear()
+f, t, later = trig(); f.last = {"id": 1}; sent_keys.clear()
 t.key(R, D); assert t.key(win.KEY_Z, D); t.key(R, U)
 assert f.calls == ["start", "abort", "swap_raw"] and not sent_keys   # Right Alt+Z swaps, Z swallowed, no Alt sent
 f, t, later = trig(); f.mode = "live"
@@ -166,7 +168,7 @@ assert ctl.ring == tone(3)[-lilt.PREROLL:] and not calls                        
 ctl.capture = ctl.stream = None; ctl.ring = bytearray()
 
 with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "polish", fake_polish), \
-     patch.object(engine, "keep", kept.append), patch.object(engine, "warm", lambda: None), \
+     patch.object(engine, "keep", lambda pcm, name: kept.append(pcm)), patch.object(engine, "warm", lambda: None), \
      patch.object(win, "foreground", lambda: 999), patch.object(win, "typable", lambda h, own=(): True), \
      patch.object(win, "chord", lambda *k: chords.append(k)):
     speech = tone(lilt.PHRASE / 1000 + .2)
@@ -280,15 +282,20 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
     assert len(kept) == k + 1 and kept[-1] == tone(1.5)[-32000:]                         # and its audio is saved like a take
     ctl.toggle_always(); assert not ctl.always and not ctl.window and not ctl.lines       # off: transcript and audio dropped
 
-with tempfile.TemporaryDirectory() as d, patch.object(engine, "RECORDINGS", Path(d) / "recordings"):
-    engine.keep(tone(.5))
-    (old,) = engine.RECORDINGS.glob("*.wav")
-    with wave.open(str(old)) as w: assert w.getnframes() == 8000 and w.getframerate() == 16000
-    os.utime(old, (time.time() - 8 * 86400,) * 2)
-    young = engine.RECORDINGS / "young.wav"; young.write_bytes(b""); os.utime(young, (time.time() - 6 * 86400,) * 2)
-    engine.keep(tone(.2))
-    left = sorted(f.name for f in engine.RECORDINGS.glob("*.wav"))
-    assert not old.exists() and len(left) == 2 and "young.wav" in left, left             # 7-day retention
+with wave.open(str(engine.HISTORY / "old.wav"), "wb") as w: w.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+os.utime(engine.HISTORY / "old.wav", (time.time() - 30 * 86400,) * 2)
+engine.keep(tone(.5), "take")
+with wave.open(str(engine.HISTORY / "take.wav")) as w: assert w.getnframes() == 8000 and w.getframerate() == 16000
+assert (engine.HISTORY / "old.wav").exists()                                             # nothing is pruned
+lines = [json.loads(l) for l in (engine.HISTORY / "takes.jsonl").read_text(encoding="utf-8").splitlines()]
+assert len(lines) >= 10 and lines[-1] == ctl.takes[0] and {"window", "offline", "polished", "raw"} <= {l["kind"] for l in lines}
+assert {l["stt"] for l in lines if l["kind"] in ("offline", "window")} == {lilt.LOCAL_STT}
+assert {l["cleanup"] for l in lines if l["kind"] == "offline"} == {lilt.LOCAL_CLEANUP}
+assert {l["stt"] for l in lines if l["kind"] == "polished"} == {"api.core42.ai/whisper-1"}
+assert {l["cleanup"] for l in lines if l["kind"] == "polished"} == {"api.core42.ai/gpt-4.1"}
+restarted = lilt.Lilt(hooks=False)                                                       # a restart reloads the log
+assert restarted.takes == engine.history(20) == lines[::-1][:20] and restarted.log.list.count() == len(restarted.takes)
+assert restarted.last is None                                                            # ...but Right Alt+Z can't swap a past run's take
 print("controller ok")
 
 # ---- real clipboard round trip (restores whatever was there) ----------------

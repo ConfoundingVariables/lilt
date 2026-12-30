@@ -17,6 +17,7 @@ OFFLINE_WAIT = 4000  # ms offline cleanup may take, plus 50 ms a word, before th
 WINDOW = 15 * 60 * 32000  # bytes: the last 15 minutes, which always-on keeps in memory
 UNREACHABLE = "Connection failed."
 LOCAL_PYTHON = Path(r"C:\tmp\0_Work\stt-offline\.venv\Scripts\python.exe")
+LOCAL_STT, LOCAL_CLEANUP = "local/parakeet-unified-en-0.6b-Q8_0", "local/stream-1-vocabulary-q4_k_m"  # what local.py runs
 NO_HISTORY = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
 OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-4.1", True),
            ("live", "Show live words", True), ("screen", "Send a screenshot of the front window", True),
@@ -74,7 +75,7 @@ class Trigger:
         if self.down and down:  # Right Alt used as a modifier
             if self.started: self.ctl.act(self.ctl.abort)
             self.started, self.consumed = False, True
-            if vk == win.KEY_Z and self.ctl.takes and not self.passed:
+            if vk == win.KEY_Z and self.ctl.last and not self.passed:
                 self.swap, self.seen = True, self.now()
                 return True
             if not self.passed:  # replay Alt, then this key, so they arrive in order
@@ -159,7 +160,8 @@ class Lilt(QObject):
     def __init__(self, hooks=True):
         super().__init__()
         self.settings = QSettings("Lilt", "Lilt")
-        self.mode, self.serial, self.takes = "idle", 0, []
+        self.mode, self.serial, self.takes, self.take_id = "idle", 0, engine.history(20), ""
+        self.last = None  # the newest take pasted since Lilt started, which Right Alt+Z can swap
         self.capture = self.stream = None
         self.fed_at = 0.0
         self.ring, self.take = bytearray(), bytearray()  # pre-roll and whole-take audio, in memory only
@@ -200,6 +202,7 @@ class Lilt(QObject):
         self.pill.menu.connect(lambda at: self.build_menu().exec_(at))
         self.pill.moved.connect(lambda at: self.settings.setValue("anchor", at))
         self.log = Log(self)
+        self.log.refresh()
         self.sync_pill()
         self.pill.show_state("idle")
         self.hook = self.tray = None
@@ -212,7 +215,6 @@ class Lilt(QObject):
             self.tray.show()
             self.open_mic()  # stays open so the 2 s before a take can be prepended
             self.health.start(5000)
-            threading.Thread(target=engine.prune, daemon=True).start()
 
     # ---- settings ----------------------------------------------------------
     def on(self, name): return self.opt[name].isChecked()
@@ -399,7 +401,8 @@ class Lilt(QObject):
         if self.on("full"):
             self.full = {"audio": engine.wav(self.pcm), "text": None, "err": ""}
             self.transcribe_full()
-        threading.Thread(target=engine.keep, args=(self.pcm,), daemon=True).start()
+        self.take_id = engine.take_id()
+        threading.Thread(target=engine.keep, args=(self.pcm, self.take_id), daemon=True).start()
         self.render()
         self.advance()
     def advance(self):
@@ -441,10 +444,16 @@ class Lilt(QObject):
         self.watchdog.stop()
         target = win.foreground()
         paste = self.on("autopaste") and win.typable(target, self.own())
-        take = {"at": time.strftime("%H:%M"), "app": self.ctx.get("app", ""), "mode": self.ctx.get("mode", "default"),
-                "raw": engine.plain(self.raw), "text": text, "kind": kind, "how": "pasted" if paste else "copied",
+        local = self.offline or kind == "window"
+        take = {"id": self.take_id, "at": time.strftime("%H:%M"), "app": self.ctx.get("app", ""),
+                "mode": self.ctx.get("mode", "default"), "transcript": self.raw, "raw": engine.plain(self.raw),
+                "text": text, "kind": kind, "how": "pasted" if paste else "copied",
+                "stt": LOCAL_STT if local else f"{engine.HOST}/whisper-1",
+                "cleanup": {"polished": f"{engine.HOST}/{engine.POLISH_MODEL}", "offline": LOCAL_CLEANUP}.get(kind),
+                "audio_s": round(len(self.window if kind == "window" else self.pcm) / 32000, 1),
                 "secs": round(time.monotonic() - self.stopped, 1)}
-        self.takes = [take] + self.takes[:19]
+        engine.record(take)
+        self.takes, self.last = [take] + self.takes[:19], take
         self.reset()
         self.paste(text) if paste else self.copy(text)
         tag = TAGS.get(take["mode"], "TEXT")
@@ -536,7 +545,8 @@ class Lilt(QObject):
                 self.reset()
                 self.note("NOTHING YET", "no speech in the last 15 minutes")
                 return
-            threading.Thread(target=engine.keep, args=(bytes(self.window),), daemon=True).start()
+            self.take_id = engine.take_id()
+            threading.Thread(target=engine.keep, args=(bytes(self.window), self.take_id), daemon=True).start()
             self.deliver(engine.plain(self.raw), "window")
         elif op == "transcribed":
             self.raw = msg["text"].strip()
@@ -572,8 +582,8 @@ class Lilt(QObject):
     def copy(self, text):
         QApplication.clipboard().setText(text)
     def swap_raw(self):
-        if self.mode != "idle" or not self.takes: return
-        take = self.takes[0]
+        if self.mode != "idle" or not self.last: return
+        take = self.last
         if take["raw"] == take["text"]:
             self.flash("note", "ALREADY RAW", take["text"])
             return
@@ -636,7 +646,7 @@ class Log(QWidget):
         brand = QLabel("LILT")
         brand.setObjectName("brand")
         head.addWidget(brand)
-        sub = QLabel("FIELD LOG  ·  TEXT GONE ON QUIT  ·  AUDIO KEPT 7 DAYS")
+        sub = QLabel("FIELD LOG  ·  EVERY TAKE KEPT")
         sub.setObjectName("dim")
         head.addWidget(sub)
         head.addStretch()

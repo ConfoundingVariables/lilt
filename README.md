@@ -12,20 +12,21 @@ While you talk, Lilt sends your speech to Whisper in short pieces, cutting at na
 
 When you let go, GPT-4.1 takes those pieces and turns them into the text you meant. It drops the ums, follows corrections like "no wait, I meant Thursday", turns spoken lists into real lists, and matches the style of the app you're in. It also looks at the window title, your clipboard, and a screenshot of the window, so it can spell names that are on screen. Then Lilt pastes the result and puts your clipboard back the way it was.
 
-If something goes wrong, you still get your words. If the cleanup is slow or fails, the plain transcript goes in instead. If nothing can accept a paste, the text is copied for you. If Lilt can't reach the internet at all, it does everything on the laptop instead. Parakeet turns speech into text on the laptop's NPU, its built-in AI chip. Then Stream-1, a small model built for cleaning up dictation, tidies the text on the graphics chip. That takes about one to two seconds, but it doesn't know about app styles. The first take after the offline models start goes in plain while they load.
+If something goes wrong, you still get your words. If the cleanup is slow or fails, the plain transcript goes in instead. If nothing can accept a paste, the text is copied for you. If Lilt can't reach the internet at all, it does everything on the laptop instead. Parakeet, running in the same speech engine as the Hex app, turns speech into text on the laptop's graphics chip. Then Stream-1, a small model built for cleaning up dictation, tidies the text on the same chip. Offline speech recognition understands English only. That takes about one to two seconds, but it doesn't know about app styles. The first take after the offline models start goes in plain while they load.
 
 ## What it uses
 
 - Whisper and GPT-4.1 when you're online, through any OpenAI-compatible API.
-- Parakeet on the NPU and Stream-1 on the graphics chip when you're offline, or in always-on mode. Nothing leaves the machine then.
+- Parakeet and Stream-1 on the graphics chip when you're offline, or in always-on mode. Nothing leaves the machine then.
+- A history of every take, its audio and its text, kept in `%LOCALAPPDATA%\Lilt\history` so a fresh checkout can't wipe it. The log window reloads the latest takes from there.
 - `glossary.txt` for names and terms to spell right, and `modes.txt` for how text should look in each app, both in plain English.
 
 ## Files
 
 ```
 lilt.py    the app: the Right Alt trigger, recording, the take from start to paste, and the log window
-engine.py  talks to the online models: transcription, cleanup, the glossary, app styles, and saved recordings
-local.py   the offline helper: Parakeet on the NPU, always-on listening, and Stream-1 cleanup
+engine.py  talks to the online models: transcription, cleanup, the glossary, app styles, and the take history
+local.py   the offline helper: Parakeet speech recognition, always-on listening, and Stream-1 cleanup
 win.py     Windows plumbing: the keyboard hook, pasting, screenshots, and finding the app in front
 pill.py    the amber bar: live words, the sound trace, status, and the idle line
 ```

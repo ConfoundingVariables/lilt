@@ -87,22 +87,43 @@ def transcribe(audio, prompt="", timeout=55):
     body.extend(f"--{boundary}--\r\n".encode())
     return post("/audio/transcriptions", bytes(body), "multipart/form-data; boundary=" + boundary, timeout)["text"].strip()
 
-# Each take's full audio is written to recordings/ after it is transcribed from memory, and kept for 7 days.
-RECORDINGS, KEEP_DAYS = ROOT / "recordings", 7
+# Every take is kept for good, outside the checkout so a rebuild can't wipe it: its audio as <id>.wav, written after it
+# is transcribed from memory, and one line of takes.jsonl once it is pasted.
+HISTORY = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "Lilt" / "history"
 
-def prune():
-    for f in RECORDINGS.glob("*.wav") if RECORDINGS.exists() else []:
-        if time.time() - f.stat().st_mtime > KEEP_DAYS * 86400:
-            f.unlink(missing_ok=True)
+def take_id():
+    return time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
 
-def keep(pcm):
+def keep(pcm, name):
     try:
-        RECORDINGS.mkdir(exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        (RECORDINGS / f"{stamp}-{uuid.uuid4().hex[:4]}.wav").write_bytes(wav(pcm))
-        prune()
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        (HISTORY / f"{name}.wav").write_bytes(wav(pcm))
     except OSError:
         pass
+
+def record(take):
+    try:
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        with open(HISTORY / "takes.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(take, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+def history(n):
+    """The last n recorded takes, newest first."""
+    try:
+        lines = (HISTORY / "takes.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    takes = []
+    for line in reversed(lines):
+        try:
+            takes.append(json.loads(line))
+        except ValueError:
+            continue
+        if len(takes) == n:
+            break
+    return takes
 
 # glossary.txt: one term per line, or "heard=preferred" for a fixed substitution. # starts a comment.
 # It is private (gitignored) and starts as a copy of glossary.example.txt.
