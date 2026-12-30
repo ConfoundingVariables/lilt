@@ -167,7 +167,7 @@ class Lilt(QObject):
         self.ring, self.take = bytearray(), bytearray()  # pre-roll and whole-take audio, in memory only
         self.segs, self.cur, self.ctx, self.raw = [], bytearray(), {}, ""
         self.full = {"audio": b"", "text": None, "err": ""}
-        self.pcm, self.offline = b"", False
+        self.pcm, self.offline, self.marks = b"", False, {}
         self.always, self.gen, self.gen_start, self.sent = False, 0, 0, 0
         self.window, self.lines = bytearray(), []
         self.local = Local()
@@ -385,6 +385,7 @@ class Lilt(QObject):
     def on_heard(self, serial, i, text, err):
         if serial != self.serial or i >= len(self.segs): return
         (self.full if i < 0 else self.segs[i]).update(text=None if err else text, err=err)
+        if self.mode == "busy": self.marks["full_s" if i < 0 else "phrases_s"] = self.since()
         if self.mode in ("live", "busy"): self.render()
         if self.mode == "busy": self.advance()
     def heard_text(self): return " ".join(s["text"] for s in self.segs if s["text"])
@@ -396,7 +397,7 @@ class Lilt(QObject):
             self.reset()
             self.note("TOO QUIET", "nothing to send · try again")
             return
-        self.mode, self.stopped = "busy", time.monotonic()
+        self.mode, self.stopped, self.marks = "busy", time.monotonic(), {}
         self.pcm, self.take = bytes(self.take), bytearray()
         if self.on("full"):
             self.full = {"audio": engine.wav(self.pcm), "text": None, "err": ""}
@@ -425,6 +426,7 @@ class Lilt(QObject):
             self.reset()
             self.note("NO WORDS", "nothing heard · try again")
             return
+        self.marks["speech_s"] = self.since()
         if not self.on("polish"):
             self.deliver(engine.plain(self.raw), "raw")
             return
@@ -439,9 +441,14 @@ class Lilt(QObject):
         if serial != self.serial or self.mode != "busy": return
         if text: self.deliver(text, "polished")
         else: self.deliver(engine.plain(self.raw), "raw")
+    def since(self): return round(time.monotonic() - self.stopped, 2)
     def deliver(self, text, kind):
+        """timing splits the wait after release: speech_s until the transcript was ready (phrases_s and full_s say
+        when the last phrase and the full pass answered), then cleanup_s until the text was ready to paste."""
         if self.mode != "busy": return
         self.watchdog.stop()
+        timing, now = dict(self.marks), self.since()
+        if "speech_s" in timing: timing["cleanup_s"] = round(now - timing["speech_s"], 2)
         target = win.foreground()
         paste = self.on("autopaste") and win.typable(target, self.own())
         local = self.offline or kind == "window"
@@ -451,7 +458,7 @@ class Lilt(QObject):
                 "stt": LOCAL_STT if local else f"{engine.HOST}/whisper-1",
                 "cleanup": {"polished": f"{engine.HOST}/{engine.POLISH_MODEL}", "offline": LOCAL_CLEANUP}.get(kind),
                 "audio_s": round(len(self.window if kind == "window" else self.pcm) / 32000, 1),
-                "secs": round(time.monotonic() - self.stopped, 1)}
+                "secs": round(now, 1), "timing": timing}
         engine.record(take)
         self.takes, self.last = [take] + self.takes[:19], take
         self.reset()
@@ -479,7 +486,7 @@ class Lilt(QObject):
         self.serial += 1
         self.watchdog.stop()
         self.segs, self.cur, self.take, self.mode = [], bytearray(), bytearray(), "idle"
-        self.pcm, self.offline = b"", False
+        self.pcm, self.offline, self.marks = b"", False, {}
         self.trigger.locked = self.trigger.pending = False
     def abort(self):
         if self.mode == "live":
@@ -510,7 +517,7 @@ class Lilt(QObject):
     def dump(self):
         if self.mode != "idle": return
         self.serial += 1
-        self.mode, self.stopped, self.raw = "busy", time.monotonic(), ""
+        self.mode, self.stopped, self.raw, self.marks = "busy", time.monotonic(), "", {}
         hwnd = win.foreground()
         self.ctx = {"app": win.process(hwnd) if hwnd else "", "mode": "default"}
         self.local.send(op="flush", id=self.serial)
@@ -545,11 +552,12 @@ class Lilt(QObject):
                 self.reset()
                 self.note("NOTHING YET", "no speech in the last 15 minutes")
                 return
+            self.marks["speech_s"] = self.since()
             self.take_id = engine.take_id()
             threading.Thread(target=engine.keep, args=(bytes(self.window), self.take_id), daemon=True).start()
             self.deliver(engine.plain(self.raw), "window")
         elif op == "transcribed":
-            self.raw = msg["text"].strip()
+            self.raw, self.marks["speech_s"] = msg["text"].strip(), self.since()
             if not self.raw:
                 self.reset()
                 self.note("NO WORDS", "nothing heard · try again")
@@ -719,7 +727,8 @@ class Log(QWidget):
     def pick(self, row):
         if row < 0 or row >= len(self.ctl.takes): return
         t = self.ctl.takes[row]
-        self.meta.setText(f"{t['at']}  ·  {t['app'] or 'unknown app'}  ·  {t['how']} {t['kind']}  ·  {t['secs']}s after release")
+        self.meta.setText(f"{t['at']}  ·  {t['app'] or 'unknown app'}  ·  {t['how']} {t['kind']}  ·  {t['secs']}s after release"
+                          + "".join(f"  ·  {k[:-2]} {v}s" for k, v in t.get("timing", {}).items()))
         self.text.setPlainText(t["text"])
         self.raw.setPlainText(t["raw"])
     def closeEvent(self, ev):

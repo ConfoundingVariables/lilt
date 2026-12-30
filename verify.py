@@ -293,6 +293,9 @@ assert {l["stt"] for l in lines if l["kind"] in ("offline", "window")} == {lilt.
 assert {l["cleanup"] for l in lines if l["kind"] == "offline"} == {lilt.LOCAL_CLEANUP}
 assert {l["stt"] for l in lines if l["kind"] == "polished"} == {"api.core42.ai/whisper-1"}
 assert {l["cleanup"] for l in lines if l["kind"] == "polished"} == {"api.core42.ai/gpt-4.1"}
+for l in lines:                                                                          # the wait is split by stage
+    t = l["timing"]
+    assert 0 <= t["speech_s"] and 0 <= t["cleanup_s"] and abs(t["speech_s"] + t["cleanup_s"] - l["secs"]) < .06, l
 restarted = lilt.Lilt(hooks=False)                                                       # a restart reloads the log
 assert restarted.takes == engine.history(20) == lines[::-1][:20] and restarted.log.list.count() == len(restarted.takes)
 assert restarted.last is None                                                            # ...but Right Alt+Z can't swap a past run's take
