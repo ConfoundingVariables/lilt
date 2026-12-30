@@ -201,6 +201,15 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
 
     n = len(calls); ctl.start(); feed(ctl, quiet(2)); ctl.finish()                       # quiet take
     assert ctl.mode == "idle" and len(calls) == n and ctl.pill.status == "TOO QUIET"
+    n = len(calls); ctl.start(); feed(ctl, quiet(.5) + tone(2.5, amp=700)); ctl.finish()  # room noise, someone else talking
+    assert ctl.mode == "idle" and len(calls) == n and ctl.pill.status == "TOO QUIET"
+    ctl.start(); feed(ctl, quiet(.5) + tone(.3) + quiet(.5)); ctl.finish(); wait(ctl)   # but a one-word answer goes through
+    assert ctl.takes[0]["kind"] == "polished" and ctl.takes[0]["audio_s"] == 1.3, ctl.takes[0]
+    with patch.object(engine, "transcribe", lambda *a, **k: "Thank you."):
+        n = len(polished); ctl.start(); feed(ctl, quiet(.5) + tone(1.5, amp=1300)); ctl.finish(); wait(ctl)
+        assert len(polished) == n and ctl.pill.status == "NO WORDS"                    # noise Whisper calls "Thank you."
+        ctl.start(); feed(ctl, quiet(.5) + tone(.6)); ctl.finish(); wait(ctl)          # a real one, said into the mic
+        assert len(polished) == n + 1 and pasted[-1] == "Polished: Thank you."
     ctl.start(); feed(ctl, tone(1.0) + quiet(.8)); assert not ctl.segs; ctl.abort()      # a short burst and a pause stay whole
 
     fail["full"] = 1; ctl.start(); feed(ctl, tone(1.0)); ctl.finish(); wait(ctl)        # whole pass fails: phrases as before

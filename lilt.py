@@ -13,6 +13,11 @@ TAGS = {"code": "CODE", "terminal": "TERM", "chat": "CHAT", "default": "TEXT"}
 PREROLL = 2 * 32000  # bytes: the last 2 s of 16 kHz 16-bit mono, prepended to each take
 RESEND = 3.0  # seconds; a phrase normally comes back in about 1 s
 PHRASE = 3000  # ms of speech a phrase needs before a pause can end it
+VOICE = 800  # RMS a close voice reaches on this mic. A take needs 250 ms of it: quieter sound is the room or someone
+             # else talking, which Whisper turns into "Thank you."
+STOCK = {"thank you", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "bye", "you"}
+# What Whisper says over noise. A take that heard only one of these, and never reached 2 x VOICE for 200 ms, is noise;
+# a real "thank you" said into the mic gets that loud.
 OFFLINE_WAIT = 4000  # ms offline cleanup may take, plus 50 ms a word, before the plain transcript goes in
 WINDOW = 15 * 60 * 32000  # bytes: the last 15 minutes, which always-on keeps in memory
 UNREACHABLE = "Connection failed."
@@ -299,7 +304,7 @@ class Lilt(QObject):
         self.serial += 1
         self.segs, self.cur, self.take = [], bytearray(), bytearray()
         self.full = {"audio": b"", "text": "", "err": ""}
-        self.cur_speech = self.total_speech = self.silence = self.fresh = 0.0
+        self.cur_speech = self.voiced = self.loud = self.silence = self.fresh = 0.0
         self.floor, self.started, self.raw = 300.0, time.monotonic(), ""
         self.mode = "live"
         self.pill.lock, self.pill.app = "", TAGS.get(self.ctx.get("mode"), "TEXT")
@@ -338,10 +343,11 @@ class Lilt(QObject):
         if fresh: self.fresh += ms
         if rms > max(260, self.floor * 2.5):
             self.cur_speech += ms
-            self.total_speech += ms
             self.silence = 0
         else:
             self.silence += ms
+        if rms > max(VOICE, self.floor * 6): self.voiced += ms
+        if rms > VOICE * 2: self.loud += ms
         step = max(1, len(samples) // 96)
         self.pill.feed([s / 32768 for s in samples[-step * 96::step]], min(1, math.sqrt(max(map(abs, samples)) / 9000)))
         # No phrase leaves before a lone tap could still drop the take, even if the pre-roll held a pause.
@@ -390,8 +396,9 @@ class Lilt(QObject):
     def finish(self):
         if self.mode != "live": return
         if self.stream: self.consume(bytes(self.stream.readAll()))
-        self.cut()
-        if self.total_speech < 300 or not self.segs:
+        quiet = self.voiced < 250  # then the last phrase is not sent either
+        if not quiet: self.cut()
+        if quiet or not self.segs:
             self.reset()
             self.note("TOO QUIET", "nothing to send · try again")
             return
@@ -420,7 +427,8 @@ class Lilt(QObject):
                 return
         phrases = self.heard_text().strip()
         self.raw = (full["text"] or phrases).strip()
-        if not self.raw:
+        stock = self.loud < 200 and " ".join("".join(c for c in self.raw.lower() if c.isalpha() or c == " ").split()) in STOCK
+        if not self.raw or stock:
             self.reset()
             self.note("NO WORDS", "nothing heard · try again")
             return
