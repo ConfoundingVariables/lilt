@@ -381,7 +381,7 @@ for s in shots:
     p.drawPixmap((560 - s.width()) // 2, y, s); y += s.height() + 18
 p.end()
 sheet.save(str(ROOT / "preview.png"))
-ctl.log.resize(860, 560); ctl.log.refresh()
+ctl.log.refresh()
 with tempfile.TemporaryDirectory() as d:
     g = Path(d) / "glossary.txt"; g.write_text("Lilt\n", encoding="utf-8")
     with patch.object(engine, "glossary_file", lambda: g):

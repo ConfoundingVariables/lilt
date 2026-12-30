@@ -1,9 +1,11 @@
 import sys, os, math, time, array, threading, queue, json, base64, subprocess
 from pathlib import Path
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QGridLayout,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QLineEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
-from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QSettings, QPoint, QMimeData
-from PyQt5.QtGui import QIcon
+    QListWidget, QListWidgetItem, QTextEdit, QLineEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon,
+    QStackedWidget, QStyledItemDelegate, QStyle)
+from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QSettings, QPoint, QPointF, QRectF, QSize, QMimeData
+from PyQt5.QtGui import (QIcon, QFont, QFontMetricsF, QFontDatabase, QPainter, QColor, QTextCursor,
+    QTextBlockFormat)
 from PyQt5.QtMultimedia import QAudioInput, QAudioFormat, QAudioDeviceInfo, QAudio
 import engine, win
 from pill import Pill
@@ -645,50 +647,149 @@ class Lilt(QObject):
         if self.tray: self.tray.hide()
         QApplication.instance().quit()
 
+APPS = {"msedge": "Edge", "ms-teams": "Teams", "Code": "VS Code", "WindowsTerminal": "Terminal", "chrome": "Chrome",
+        "OUTLOOK": "Outlook", "notepad": "Notepad"}
+KEYS = [("Hold Right Alt", "Talk, then let go to paste"),
+        ("Double-tap Right Alt", "Keep listening hands-free, then tap once to finish"),
+        ("Esc", "Drop the take"),
+        ("Right Alt+Z", "Swap the last paste for the plain transcript"),
+        ("Ctrl+Alt+\\", "Turn always-on listening on or off")]
+HINT = "Select a misheard word above to fill in Heard as."
+
+def app_name(proc): return APPS.get(Path(proc).stem, Path(proc).stem) if proc else "Unknown app"
+
+def when(t):
+    """The take's time, with its day when that was not today."""
+    day = t.get("id", "")[:8]
+    if not day.isdigit() or day == time.strftime("%Y%m%d"): return t["at"]
+    return time.strftime("%d %b ", time.strptime(day, "%Y%m%d")).lstrip("0") + t["at"]
+
+def fill(box, text):
+    """Plain text with room between the lines, which QTextEdit honours and QPlainTextEdit does not."""
+    doc = box.document()
+    doc.setUndoRedoEnabled(False)
+    box.setPlainText(text)
+    cur = QTextCursor(doc)
+    cur.select(QTextCursor.Document)
+    fmt = QTextBlockFormat()
+    fmt.setLineHeight(150, QTextBlockFormat.ProportionalHeight)
+    cur.mergeBlockFormat(fmt)
+    doc.setUndoRedoEnabled(True)
+
+class TakeRow(QStyledItemDelegate):
+    """A take in the log's list: when and where in small type, then the start of its text."""
+    def fonts(self): return QFont("Inter", 9), QFont("Inter", 10)
+    def sizeHint(self, option, index):
+        small, body = map(QFontMetricsF, self.fonts())
+        return QSize(0, round(small.height() + body.height() + 29))
+    def paint(self, p, option, index):
+        t, r = index.data(Qt.UserRole), QRectF(option.rect).adjusted(0, 2, 0, -2)
+        selected = option.state & QStyle.State_Selected
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        if selected or option.state & QStyle.State_MouseOver:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#262626" if selected else "#1c1c1c"))
+            p.drawRoundedRect(r, 8, 8)
+        small, body = self.fonts()
+        fs, fb = QFontMetricsF(small), QFontMetricsF(body)
+        x, y = r.left() + 12, r.top() + 10 + fs.ascent()
+        p.setFont(small)
+        p.setPen(QColor("#8a8a8a"))
+        cell = max(fs.horizontalAdvance(d) for d in "0123456789")  # Inter's digits differ in width; times line up
+        for ch in when(t):
+            w = cell if ch.isdigit() else fs.horizontalAdvance(ch)
+            p.drawText(QPointF(x + (w - fs.horizontalAdvance(ch)) / 2, y), ch)
+            x += w
+        p.drawText(QPointF(x + 8, y), app_name(t["app"]))
+        p.setFont(body)
+        p.setPen(QColor("#ededed" if selected else "#c4c4c4"))
+        line = fb.elidedText(" ".join(t["text"].split()), Qt.ElideRight, r.width() - 24)
+        p.drawText(QPointF(r.left() + 12, y + fs.descent() + 5 + fb.ascent()), line)
+        p.restore()
+
 class Log(QWidget):
-    """The intentional window: recent takes, raw versus polished, and settings."""
+    """The window behind the tray: recent takes, each with its text, what was heard and where the wait went, and a
+    settings page."""
     def __init__(self, ctl):
         super().__init__(None, Qt.Window)
         self.ctl = ctl
-        self.setWindowTitle("Lilt · Log")
+        self.setWindowTitle("Lilt")
         self.setWindowIcon(QIcon(str(ROOT / "lilt.ico")))
-        self.resize(760, 520)
-        main = QVBoxLayout(self)
-        main.setContentsMargins(24, 18, 24, 18)
-        main.setSpacing(12)
-        head = QHBoxLayout()
-        brand = QLabel("LILT")
-        brand.setObjectName("brand")
-        head.addWidget(brand)
-        sub = QLabel("FIELD LOG  ·  EVERY TAKE KEPT")
-        sub.setObjectName("dim")
-        head.addWidget(sub)
-        head.addStretch()
-        for text, path in (("Glossary", engine.glossary_file), ("Styles", lambda: ROOT / "modes.txt")):
-            b = QPushButton(text)
-            b.clicked.connect(lambda _, p=path: os.startfile(str(p())))
-            head.addWidget(b)
-        main.addLayout(head)
-        body = QHBoxLayout()
-        body.setSpacing(14)
+        self.resize(960, 640)
+        self.setMinimumSize(760, 520)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        side = QWidget(objectName="side")
+        side.setFixedWidth(272)
+        bar = QVBoxLayout(side)
+        bar.setContentsMargins(12, 12, 2, 12)  # the list's scrollbar runs along the edge; rows end where Settings does
+        bar.setSpacing(8)
         self.list = QListWidget()
-        self.list.setFixedWidth(250)
+        self.list.setItemDelegate(TakeRow(self.list))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setMouseTracking(True)
         self.list.currentRowChanged.connect(self.pick)
-        body.addWidget(self.list)
-        right = QVBoxLayout()
-        right.setSpacing(6)
-        self.meta = QLabel("No takes yet. Hold Right Alt anywhere and talk.")
-        self.meta.setObjectName("dim")
-        right.addWidget(self.meta)
-        self.text = QPlainTextEdit()
-        self.text.setObjectName("vfd")
-        right.addWidget(self.text, 3)
-        raw = QLabel("RAW WHISPER")
-        raw.setObjectName("dim")
-        right.addWidget(raw)
-        self.raw = QPlainTextEdit(readOnly=True)
-        right.addWidget(self.raw, 2)
+        self.list.itemPressed.connect(lambda _: self.page(0))
+        bar.addWidget(self.list, 1)
+        self.nav = QPushButton("Settings", objectName="nav", checkable=True)
+        self.nav.clicked.connect(lambda: self.page(1))
+        bar.addWidget(self.nav)
+        root.addWidget(side)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.take_page())
+        self.pages.addWidget(self.settings_page())
+        root.addWidget(self.pages, 1)
+
+    def take_page(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(28, 22, 28, 22)
+        v.setSpacing(0)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.title, self.when = QLabel("No takes yet", objectName="title"), QLabel(objectName="when")
+        head.addWidget(self.title)
+        head.addWidget(self.when)
+        head.addStretch()
+        self.copy = QPushButton("Copy text", objectName="primary")
+        self.copy.clicked.connect(lambda: self.ctl.copy(self.text.toPlainText()))
+        head.addWidget(self.copy)
+        v.addLayout(head)
+        facts = QHBoxLayout()  # how it went and where the wait went, one label each so the gaps stay even
+        facts.setSpacing(20)
+        self.facts = [QLabel(objectName="note") for _ in range(4)]
+        for f in self.facts:
+            facts.addWidget(f)
+            f.hide()
+        facts.addStretch()
+        self.facts[0].setText("Hold Right Alt anywhere and talk.")
+        self.facts[0].show()
+        v.addLayout(facts)
+        self.body = QWidget()  # hidden until there is a take to show
+        v.addWidget(self.body, 1)
+        v.addStretch()  # takes the room while the body is hidden
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(0, 16, 0, 0)
+        v.setSpacing(0)
+        for w in (self.copy, self.body): w.hide()
+        self.text = QTextEdit(objectName="take", acceptRichText=False)
+        v.addWidget(self.text, 3)
+        v.addSpacing(18)
+        label = QHBoxLayout()
+        label.addWidget(QLabel("Before cleanup", objectName="label"))
+        label.addStretch()
+        copy_raw = QPushButton("Copy", objectName="ghost")
+        copy_raw.clicked.connect(lambda: self.ctl.copy(self.raw.toPlainText()))
+        label.addWidget(copy_raw)
+        v.addLayout(label)
+        v.addSpacing(6)
+        self.raw = QTextEdit(readOnly=True)
+        v.addWidget(self.raw, 2)
+        v.addSpacing(12)
         fix = QHBoxLayout()  # a misheard word and its spelling go into the glossary; selecting a word fills the first
+        fix.setSpacing(8)
         self.heard, self.term = QLineEdit(placeholderText="Heard as"), QLineEdit(placeholderText="Should be")
         add = QPushButton("Add to glossary")
         for w in (self.heard, self.term, add):
@@ -696,59 +797,96 @@ class Log(QWidget):
             fix.addWidget(w)
         for box in (self.text, self.raw):
             box.selectionChanged.connect(lambda b=box: (s := " ".join(b.textCursor().selectedText().split())) and self.heard.setText(s))
-        right.addLayout(fix)
-        row = QHBoxLayout()
-        self.status = QLabel()
-        self.status.setObjectName("dim")
-        row.addWidget(self.status)
-        row.addStretch()
-        for text, fn in (("Copy raw", lambda: ctl.copy(self.raw.toPlainText())),
-                         ("Copy text", lambda: ctl.copy(self.text.toPlainText()))):
+        v.addLayout(fix)
+        v.addSpacing(8)
+        self.status = QLabel(HINT, objectName="note")
+        v.addWidget(self.status)
+        return page
+
+    def settings_page(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(28, 22, 28, 22)
+        v.setSpacing(10)
+        def heading(text):
+            if v.count(): v.addSpacing(18)
+            v.addWidget(QLabel(text, objectName="heading"))
+        def option(name):
+            box = QCheckBox(self.ctl.opt[name].text(), checked=self.ctl.opt[name].isChecked())
+            box.toggled.connect(self.ctl.opt[name].setChecked)
+            self.ctl.opt[name].toggled.connect(box.setChecked)
+            return box
+        heading("Speech and cleanup")
+        for name in ("polish", "screen", "full"): v.addWidget(option(name))
+        files = QHBoxLayout()
+        files.setSpacing(8)
+        for text, path in (("Edit glossary", engine.glossary_file), ("Edit styles", lambda: ROOT / "modes.txt")):
             b = QPushButton(text)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        b.setObjectName("primary")
-        right.addLayout(row)
-        body.addLayout(right, 1)
-        main.addLayout(body, 1)
-        opts = QGridLayout()
-        opts.setHorizontalSpacing(16)
-        for i, name in enumerate(("autopaste", "polish", "full", "live", "screen", "idle")):
-            box = QCheckBox(ctl.opt[name].text())
-            box.setChecked(ctl.opt[name].isChecked())
-            box.toggled.connect(ctl.opt[name].setChecked)
-            ctl.opt[name].toggled.connect(box.setChecked)
-            opts.addWidget(box, i // 3, i % 3)
-        opts.setColumnStretch(3, 1)
-        main.addLayout(opts)
-        dial = QHBoxLayout()
-        label = QLabel("IDLE BAR OPACITY")
-        label.setObjectName("dim")
-        dial.addWidget(label)
+            b.clicked.connect(lambda _, p=path: os.startfile(str(p())))
+            files.addWidget(b)
+        files.addStretch()
+        v.addSpacing(4)
+        v.addLayout(files)
+        heading("Pasting")
+        v.addWidget(option("autopaste"))
+        heading("Bar")
+        v.addWidget(option("live"))
+        idle = QHBoxLayout()
+        idle.setSpacing(12)
+        idle.addWidget(option("idle"))
+        idle.addSpacing(12)
+        idle.addWidget(QLabel("Opacity"))
         slider = QSlider(Qt.Horizontal)
         slider.setRange(10, 100)
-        slider.setValue(int(ctl.pill.idle_opacity * 100))
-        slider.setFixedWidth(180)
-        slider.valueChanged.connect(ctl.set_opacity)
-        dial.addWidget(slider)
-        dial.addStretch()
-        keys = QLabel("HOLD R-ALT TALK  ·  DOUBLE-TAP LOCK  ·  ESC DROP  ·  R-ALT+Z RAW")
-        keys.setObjectName("dim")
-        dial.addWidget(keys)
-        main.addLayout(dial)
+        slider.setValue(int(self.ctl.pill.idle_opacity * 100))
+        slider.setFixedWidth(160)
+        slider.valueChanged.connect(self.ctl.set_opacity)
+        slider.setEnabled(self.ctl.opt["idle"].isChecked())
+        self.ctl.opt["idle"].toggled.connect(slider.setEnabled)
+        idle.addWidget(slider)
+        idle.addStretch()
+        v.addLayout(idle)
+        heading("Keys")
+        keys = QGridLayout()
+        keys.setHorizontalSpacing(24)
+        keys.setVerticalSpacing(8)
+        for i, (key, what) in enumerate(KEYS):
+            keys.addWidget(QLabel(key, objectName="key"), i, 0)
+            keys.addWidget(QLabel(what), i, 1)
+        keys.setColumnStretch(2, 1)
+        v.addLayout(keys)
+        v.addStretch()
+        return page
+
+    def page(self, i):
+        self.pages.setCurrentIndex(i)
+        self.nav.setChecked(i == 1)
+        if i: self.list.clearSelection()
+        elif self.list.currentItem(): self.list.currentItem().setSelected(True)
     def refresh(self):
         self.list.clear()
         for t in self.ctl.takes:
-            first = " ".join(t["text"].split())[:60]
-            QListWidgetItem(f"{t['at']}  {TAGS.get(t['mode'], 'TEXT')}\n{first}", self.list)
+            text = " ".join(t["text"].split())[:80]
+            QListWidgetItem(f"{when(t)} {app_name(t['app'])}: {text}", self.list).setData(Qt.UserRole, t)
         if self.ctl.takes: self.list.setCurrentRow(0)
+        if self.pages.currentIndex(): self.list.clearSelection()
     def pick(self, row):
         if row < 0 or row >= len(self.ctl.takes): return
         t = self.ctl.takes[row]
-        self.meta.setText(f"{t['at']}  ·  {t['app'] or 'unknown app'}  ·  {t['how']} {t['kind']}  ·  {t['secs']}s after release"
-                          + "".join(f"  ·  {k[:-2]} {v}s" for k, v in t.get("timing", {}).items()))
-        self.text.setPlainText(t["text"])
-        self.raw.setPlainText(t["raw"])
+        self.copy.show()
+        self.body.show()
+        self.title.setText(app_name(t["app"]))
+        self.when.setText(when(t))
+        timing = t.get("timing", {})
+        note = {"raw": ", plain transcript", "offline": ", cleaned up offline", "window": ", always-on window"}.get(t["kind"], "")
+        facts = [f"{t['how'].capitalize()} {t['secs']:.1f} s after release{note}"] + [
+            f"{label} {timing[k]:.1f} s" for k, label in (("speech_s", "Speech"), ("cleanup_s", "Cleanup"), ("full_s", "Full pass"))
+            if k in timing]
+        for label, text in zip(self.facts, facts + [""] * len(self.facts)):
+            label.setText(text)
+            label.setVisible(bool(text))
+        fill(self.text, t["text"])
+        fill(self.raw, t["raw"])
     def add_fix(self):
         heard, term = self.heard.text(), self.term.text()
         wrong = engine.add_hint(heard, term)
@@ -765,7 +903,8 @@ def app():
     a = QApplication(sys.argv)
     a.setStyle("Fusion")
     a.setQuitOnLastWindowClosed(False)
-    a.setStyleSheet((ROOT / "style.qss").read_text(encoding="utf-8-sig"))
+    for font in (ROOT / "fonts").glob("*.ttf"): QFontDatabase.addApplicationFont(str(font))  # Inter, OFL (fonts/OFL.txt)
+    a.setStyleSheet((ROOT / "style.qss").read_text(encoding="utf-8-sig").replace("{root}", ROOT.as_posix()))
     return a
 
 if __name__ == "__main__":
