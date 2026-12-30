@@ -1,6 +1,6 @@
 import sys, os, math, time, array, threading, queue, json, base64, subprocess
 from pathlib import Path
-from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
+from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout,
     QListWidgetItem, QTextEdit, QLineEdit, QMenu, QAction, QSystemTrayIcon, QStackedWidget, QStyledItemDelegate, QStyle)
 from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QSettings, QPoint, QPointF, QRectF, QSize, QMimeData
 from PyQt5.QtGui import QIcon, QFont, QFontMetricsF, QFontDatabase, QTextCursor, QTextBlockFormat
@@ -216,7 +216,7 @@ class Lilt(QObject):
             self.tray = QSystemTrayIcon(QIcon(str(ROOT / "lilt.ico")), self)
             self.tray.setContextMenu(self.build_menu())
             self.tray.activated.connect(lambda why: why == QSystemTrayIcon.Trigger and self.open_log())
-            self.tray.setToolTip("Lilt · hold Right Alt to talk")
+            self.tray.setToolTip("Lilt: hold Right Alt to talk")
             self.tray.show()
             self.open_mic()  # stays open so the 2 s before a take can be prepended
             self.health.start(5000)
@@ -237,7 +237,7 @@ class Lilt(QObject):
     def build_menu(self):
         menu = QMenu()
         menu.addAction("Open log and settings", self.open_log)
-        menu.addAction("Copy last take", lambda: self.takes and self.copy(self.takes[0]["text"]))
+        menu.addAction("Copy last take", self.copy_last)
         menu.addSeparator()
         menu.addAction(self.always_action)
         for name in ("screen", "live", "polish", "full", "autopaste", "idle"): menu.addAction(self.opt[name])
@@ -595,6 +595,10 @@ class Lilt(QObject):
         QTimer.singleShot(900, restore)
     def copy(self, text):
         QApplication.clipboard().setText(text)
+    def copy_last(self):
+        if not self.takes: return
+        self.copy(self.takes[0]["text"])
+        if self.mode == "idle": self.flash("done", "COPIED", self.takes[0]["text"])  # the clipboard shows nothing
     def swap_raw(self):
         if self.mode != "idle" or not self.last: return
         take = self.last
@@ -697,7 +701,7 @@ class TakeRow(QStyledItemDelegate):
                 p.setPen(console.MUTED)
                 p.drawText(QPointF(x, y), part)
         p.setFont(self.body)
-        p.setPen(console.CREAM if selected else console.HOVER if option.state & QStyle.State_MouseOver else console.DIM)
+        p.setPen(console.CREAM if selected else console.mix(console.DIM, console.HOVER, self.parent().hovered(index.row())))
         line = fb.elidedText(" ".join(t["text"].split()), Qt.ElideRight, r.width() - 44)
         p.drawText(QPointF(r.left() + 32, r.top() + 32 + (17 + fb.ascent() - fb.descent()) / 2), line)
         p.restore()
@@ -752,7 +756,7 @@ class Log(console.Body):
         self.scope = console.Scope()  # the take's voice
         head.addWidget(self.scope)
         head.addSpacing(2)
-        self.copy = QPushButton("Copy text", objectName="primary")
+        self.copy = console.Button("Copy text", "primary")
         copied = console.Swap(self.copy, "Copied")
         self.copy.clicked.connect(lambda: (self.ctl.copy(self.text.toPlainText()), copied.fire()))
         head.addWidget(self.copy)
@@ -776,7 +780,7 @@ class Log(console.Body):
         label = QHBoxLayout()
         label.addWidget(console.tag("Before cleanup", "label"))
         label.addStretch()
-        copy_raw = QPushButton("Copy", objectName="ghost")
+        copy_raw = console.Button("Copy", "ghost")
         raw_copied = console.Swap(copy_raw, "Copied")
         copy_raw.clicked.connect(lambda: (self.ctl.copy(self.raw.toPlainText()), raw_copied.fire()))
         label.addWidget(copy_raw)
@@ -788,7 +792,7 @@ class Log(console.Body):
         fix = QHBoxLayout()  # a misheard word and its spelling go into the glossary; selecting a word fills the first
         fix.setSpacing(8)
         self.heard, self.term = QLineEdit(placeholderText="Heard as"), QLineEdit(placeholderText="Should be")
-        add = QPushButton("Add to glossary")
+        add = console.Button("Add to glossary")
         for w in (self.heard, self.term, add):
             (w.clicked if w is add else w.returnPressed).connect(self.add_fix)
             fix.addWidget(w)
@@ -817,10 +821,15 @@ class Log(console.Body):
         for name in ("polish", "screen", "full"): v.addWidget(option(name))
         files = QHBoxLayout()
         files.setSpacing(8)
+        pair = []
         for text, path in (("Edit glossary", engine.glossary_file), ("Edit styles", lambda: ROOT / "modes.txt")):
-            b = QPushButton(text)
+            b = console.Button(text)
             b.clicked.connect(lambda _, p=path: os.startfile(str(p())))
+            b.ensurePolished()
             files.addWidget(b)
+            pair.append(b)
+        wide = max(b.sizeHint().width() for b in pair)
+        for b in pair: b.setMinimumWidth(wide)  # a matched pair
         files.addStretch()
         v.addSpacing(4)
         v.addLayout(files)

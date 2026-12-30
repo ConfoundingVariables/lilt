@@ -2,9 +2,10 @@
 on a tuning dial with a needle, lamps that light at once and cool slowly, a scope of each take's voice and lit amber
 readouts. Everything here is painted; style.qss dresses the stock widgets to match."""
 import array, math, random, re, time, wave
-from PyQt5.QtWidgets import QWidget, QLabel, QListWidget, QCheckBox, QAbstractButton, QVBoxLayout, QGraphicsBlurEffect
-from PyQt5.QtCore import (Qt, QObject, QTimer, QPoint, QPointF, QRect, QRectF, QSize, QVariantAnimation, QEasingCurve,
-                          pyqtSignal)
+from PyQt5.QtWidgets import (QWidget, QLabel, QListWidget, QCheckBox, QAbstractButton, QPushButton, QVBoxLayout,
+                             QGraphicsBlurEffect, QStyle, QStyleOptionButton)
+from PyQt5.QtCore import (Qt, QObject, QEvent, QTimer, QPoint, QPointF, QRect, QRectF, QSize, QVariantAnimation,
+                          QEasingCurve, pyqtSignal)
 from PyQt5.QtGui import (QPainter, QColor, QPen, QBrush, QFont, QFontMetricsF, QLinearGradient, QRadialGradient,
                          QPainterPath, QImage, QPixmap, QRegion, QTransform, QCursor, QTextCursor, QTextCharFormat)
 
@@ -71,6 +72,55 @@ def glow(p, at, text, color, alpha=60):
     p.drawText(at, text)
 
 def keyboard_focus(w): return w.hasFocus() and w.window().testAttribute(Qt.WA_KeyboardFocusChange)
+
+class Hover(QObject):
+    """A control's hover light, the same for every control in Lilt: on at once when the pointer enters, and out over
+    150 ms after it leaves. level is 0 to 1."""
+    def __init__(self, widget):
+        super().__init__(widget)
+        self.level = 0.0
+        self.out = animation(self, 150, lambda t: self.light(1 - t), QEasingCurve())
+        widget.installEventFilter(self)
+    def light(self, level):
+        self.level = level
+        self.parent().update()
+    def eventFilter(self, widget, ev):
+        if ev.type() == QEvent.Enter:
+            self.out.stop()
+            self.light(1.0)
+        elif ev.type() == QEvent.Leave and self.level:
+            self.out.start()
+        return False
+
+class Button(QPushButton):
+    """A push button as style.qss draws it, whose hover light fades out over 150 ms when the pointer leaves instead of
+    going out at once. It takes focus from Tab only, so clicking it leaves the caret where it was."""
+    LIGHT = {"primary": 40}  # how much light laid over the face matches style.qss's hover; 12 for a plain button
+    def __init__(self, text, name=""):
+        super().__init__(text, objectName=name)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.hover = Hover(self)
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        fading = 0.0 if self.underMouse() or self.isDown() else self.hover.level  # under the pointer, style.qss lights it
+        if self.objectName() == "ghost":  # style.qss leaves its label clear, so the label can fade with the light
+            if fading: p.fillPath(rounded(QRectF(self.rect()), 8), QColor(255, 236, 200, int(15 * fading)))
+            opt = QStyleOptionButton()
+            self.initStyleOption(opt)
+            p.setPen(mix(DIM, CREAM, 1.0 if self.underMouse() else self.hover.level))
+            p.drawText(self.style().subElementRect(QStyle.SE_PushButtonContents, opt, self), Qt.AlignCenter, self.text())
+        elif fading:
+            p.setCompositionMode(QPainter.CompositionMode_Screen)
+            light = self.LIGHT.get(self.objectName(), 12)
+            p.fillPath(rounded(QRectF(self.rect()).adjusted(1, 1, -1, -1), 7), QColor(255, 236, 200, int(light * fading)))
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        if keyboard_focus(self):  # amber round the key; on the amber key, a dark ring just inside its edge
+            primary = self.objectName() == "primary"
+            inset = 2.75 if primary else .75
+            ring = rounded(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), 8 - inset)
+            p.strokePath(ring, QPen(QColor("#2c1904") if primary else AMBER, 1.5))
 
 def lamp(p, c, level, r=3.5, color=AMBER):
     """A panel lamp at c: dark glass at 0, a dull filament at .25, lit with a halo at 1, amber unless told otherwise."""
@@ -363,8 +413,12 @@ class Glass(QWidget):
             p.drawPixmap(-EDGE, -EDGE, self.ring.pixmap())
             p.setOpacity(1)
         r = QRectF(self.rect())
+        glass = rounded(r, self.ring.radius - EDGE)
+        for key in self.ring.findChildren(Button):  # the keys sit on the glass, not behind it
+            if key.isVisible():
+                glass = glass.subtracted(rounded(QRectF(QRect(self.mapFrom(self.ring, key.mapTo(self.ring, QPoint())), key.size())), 8))
         p.setRenderHint(QPainter.Antialiasing)
-        glaze(p, rounded(r, self.ring.radius - EDGE), r)
+        glaze(p, glass, r)
 
 class Grille(QWidget):
     """A speaker grille: holes on a 7 px pitch, as on a Braun radio's face."""
@@ -398,11 +452,30 @@ class Dial(QListWidget):
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WA_Hover)
         self.needle, self.grow = ROW / 2, 1.0
+        self.hot, self.cold, self.cooling = -1, -1, 0.0  # the row under the pointer, and the row it just left
         self.swing = animation(self, 420, self.point, curve(.3, 1.4, .45, 1))
         self.growing = animation(self, 280, self.grown)
+        self.letgo = animation(self, 150, self.cool, QEasingCurve())
         self.currentRowChanged.connect(self.aim)
     def growth(self, row): return self.grow if row == 0 else 1.0
+    def hovered(self, row):
+        """How lit a row is by the pointer: fully while under it, fading over 150 ms after it leaves, like every hover."""
+        return 1.0 if row == self.hot else self.cooling if row == self.cold else 0.0
+    def cool(self, t):
+        self.cooling = 1 - t
+        self.viewport().update()
+    def viewportEvent(self, ev):
+        if ev.type() in (QEvent.HoverEnter, QEvent.HoverMove, QEvent.HoverLeave):
+            row = -1 if ev.type() == QEvent.HoverLeave else self.indexAt(ev.pos()).row()
+            if row != self.hot:
+                if self.hot >= 0:
+                    self.cold = self.hot
+                    self.letgo.start()
+                self.hot = row
+                self.viewport().update()
+        return super().viewportEvent(ev)
     def aim(self, row):
         if row < 0: return
         self.swing.stop()
@@ -536,32 +609,31 @@ class Nav(QAbstractButton):
         self.setCheckable(True)
         self.setFocusPolicy(Qt.TabFocus)
         self.setFixedHeight(36)
-        self.lamps, self.mono = lamps, mono()
+        self.lamps, self.mono, self.hover = lamps, mono(), Hover(self)
         self.toggled.connect(lambda on: lamps.set(self, float(on), self))
     def sizeHint(self): return QSize(160, 36)
-    def enterEvent(self, ev): self.update()
-    def leaveEvent(self, ev): self.update()
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        hover, down = self.underMouse(), self.isDown()
+        hover, down = self.hover.level, self.isDown()
         r = QRectF(self.rect()).adjusted(.5, .5, -.5, -1.5)
         face = rounded(r, 8)
         p.fillPath(face.translated(0, 1), QColor(0, 0, 0, 128))
         g = QLinearGradient(r.topLeft(), r.bottomLeft())
-        top, bottom = ("#1a1713", "#211d19") if down else ("#26221d", "#1c1915") if hover else ("#221e1a", "#1a1713")
-        g.setColorAt(0, QColor(top))
-        g.setColorAt(1, QColor(bottom))
+        if down: top, bottom = QColor("#1a1713"), QColor("#211d19")
+        else: top, bottom = mix(QColor("#221e1a"), QColor("#26221d"), hover), mix(QColor("#1a1713"), QColor("#1c1915"), hover)
+        g.setColorAt(0, top)
+        g.setColorAt(1, bottom)
         p.fillPath(face, g)
         p.strokePath(face, QPen(QColor("#0e0c09"), 1))
         if not down: p.fillRect(QRectF(r.left() + 8, r.top() + .5, r.width() - 16, 1), QColor(255, 236, 200, 20))
-        lamp(p, QPointF(r.left() + 14, r.center().y()), max(self.lamps(self), .25 if hover else 0))
+        lamp(p, QPointF(r.left() + 14, r.center().y()), max(self.lamps(self), .25 * hover))
         p.setFont(self.mono)
         fm = QFontMetricsF(self.mono)
         at = QPointF(r.left() + 28, r.center().y() + (fm.ascent() - fm.descent()) / 2 + (1 if down else 0))
         if self.isChecked(): glow(p, at, self.text(), LIT, 50)
         else:
-            p.setPen(HOVER if hover else MUTED)
+            p.setPen(mix(MUTED, HOVER, hover))
             p.drawText(at, self.text())
         if keyboard_focus(self): p.strokePath(rounded(r.adjusted(1, 1, -1, -1), 7), QPen(AMBER, 1.5))
 
@@ -569,24 +641,22 @@ class Rocker(QCheckBox):
     """A check box drawn as a small rocker with a lamp that is lit while it is on."""
     def __init__(self, text, lamps, **kw):
         super().__init__(text, **kw)
-        self.lamps = lamps
+        self.lamps, self.hover = lamps, Hover(self)
         self.setFocusPolicy(Qt.TabFocus)
         self.toggled.connect(lambda on: lamps.set(self, float(on), self))
         lamps.set(self, float(self.isChecked()), self)
     def sizeHint(self): return QSize(math.ceil(44 + QFontMetricsF(self.font()).horizontalAdvance(self.text())), 22)
     def minimumSizeHint(self): return self.sizeHint()
     def hitButton(self, pos): return self.rect().contains(pos)
-    def enterEvent(self, ev): self.update()
-    def leaveEvent(self, ev): self.update()
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         box = QRectF(.5, (self.height() - 18) / 2 + .5, 31, 17)
         face = rounded(box, 5)
-        raised = self.underMouse() or self.isChecked()
+        raised = 1.0 if self.isChecked() else self.hover.level
         g = QLinearGradient(box.topLeft(), box.bottomLeft())
-        g.setColorAt(0, QColor("#2a251f" if raised else "#24201b"))
-        g.setColorAt(1, QColor("#1d1a16" if raised else "#1a1713"))
+        g.setColorAt(0, mix(QColor("#24201b"), QColor("#2a251f"), raised))
+        g.setColorAt(1, mix(QColor("#1a1713"), QColor("#1d1a16"), raised))
         p.fillPath(face.translated(0, 1), QColor(0, 0, 0, 120))
         p.fillPath(face, g)
         p.strokePath(face, QPen(QColor("#0b0907"), 1))
