@@ -253,7 +253,7 @@ with patch.object(engine, "transcribe", fake_transcribe), patch.object(engine, "
         return local.sent[-1]
     req = offline_take(); assert req["op"] == "transcribe" and len(base64.b64decode(req["pcm"])) == len(kept[-1])
     ctl.on_local({"op": "transcribed", "id": req["id"], "text": "log seek is down new paragraph thanks"})
-    req = local.sent[-1]; assert req["op"] == "cleanup" and req["raw"].startswith("Logseq") and "image" not in req["ctx"]
+    req = local.sent[-1]; assert req["op"] == "cleanup" and req["raw"].startswith("Logseq")
     ctl.on_local({"op": "cleaned", "id": req["id"], "text": "Logseq is down.\n\nThanks."})  # ...so it is done on this machine
     assert pasted[-1] == "Logseq is down.\n\nThanks." and ctl.takes[0]["kind"] == "offline" and ctl.mode == "idle"
     take = offline_take()["id"]

@@ -546,8 +546,7 @@ class Lilt(QObject):
             elif not self.on("polish"):
                 self.deliver(engine.plain(self.raw), "offline")
             else:
-                ctx = {k: v for k, v in self.ctx.items() if k != "image"}
-                self.local.send(op="cleanup", id=self.serial, raw=engine.substitute(self.raw), ctx=ctx)
+                self.local.send(op="cleanup", id=self.serial, raw=engine.substitute(self.raw))
                 self.watchdog.start(OFFLINE_WAIT + 50 * len(self.raw.split()))
                 self.render()
         elif op == "cleaned":
