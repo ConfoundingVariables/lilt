@@ -97,7 +97,9 @@ def take_id():
 def keep(pcm, name):
     try:
         HISTORY.mkdir(parents=True, exist_ok=True)
-        (HISTORY / f"{name}.wav").write_bytes(wav(pcm))
+        part = HISTORY / f"{name}.part"  # renamed once whole, so the log's scope never reads half a take
+        part.write_bytes(wav(pcm))
+        part.replace(HISTORY / f"{name}.wav")
     except OSError:
         pass
 

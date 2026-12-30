@@ -101,6 +101,15 @@ def rect(hwnd):
         user.GetWindowRect(hwnd, ctypes.byref(r))
     return r.left, r.top, r.right, r.bottom
 
+def frame(hwnd, caption, text, edge):
+    """Asks Windows 11 to draw a window's title bar, title and edge in these 0xRRGGBB colours, with light caption
+    buttons. Older Windows ignores it."""
+    dark = ctypes.c_int(1)
+    dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), 20, ctypes.byref(dark), 4)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+    for attr, rgb in ((35, caption), (36, text), (34, edge)):  # DWMWA_CAPTION_COLOR, _TEXT_COLOR, _BORDER_COLOR
+        ref = wintypes.DWORD(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | (rgb >> 16))  # a COLORREF is 0x00BBGGRR
+        dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), attr, ctypes.byref(ref), 4)
+
 def screenshot(hwnd, longest=1280):
     """JPEG of the front window only, as base64, never written to disk."""
     from PIL import ImageGrab
