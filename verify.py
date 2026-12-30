@@ -30,19 +30,25 @@ def fake_post(path, body, ctype, timeout):
     sent.update(path=path, body=json.loads(body), timeout=timeout)
     return {"choices": [{"message": {"content": "```\nFixed text.\n```"}}]}
 with patch.object(engine, "post", fake_post):
-    out = engine.polish("fixed text", {"app": "Code.exe", "title": "lilt.py", "clipboard": "def polish()", "image": "QUJD",
+    out = engine.polish("fixed text", {"app": "Code.exe", "title": 'lilt.py "draft"', "image": "QUJD",
                                        "mode": "code", "rules": "use backticks"})
 assert out == "Fixed text.", out
 msgs = sent["body"]["messages"]
-assert sent["path"] == "/chat/completions" and sent["body"]["model"] == "gpt-4.1"
-assert "use backticks" in msgs[0]["content"] and "Core42" in msgs[0]["content"]
-assert "def polish()" in msgs[1]["content"][0]["text"] and msgs[1]["content"][1]["image_url"]["url"].endswith("QUJD")
-assert "Phrase transcripts" not in msgs[1]["content"][0]["text"]
+assert sent["path"] == "/chat/completions" and sent["body"]["model"] == engine.POLISH_MODEL
+assert "<style>use backticks</style>" in msgs[0]["content"] and "Core42" in msgs[0]["content"]
+assert [c.get("text") for c in msgs[1]["content"]] == ['<context app="Code.exe" title="lilt.py \'draft\'">', None,
+                                                       "</context>\n<transcript>fixed text</transcript>"]
+assert msgs[1]["content"][1]["image_url"]["url"].endswith("QUJD") and "<phrases>" not in msgs[0]["content"]
 with patch.object(engine, "post", fake_post):
     engine.polish("so tell Priya", {}, phrases="Sotel  Priya")
-    assert "Phrase transcripts:\n<<<\nSotel  Priya" in sent["body"]["messages"][1]["content"][0]["text"]
+    assert sent["body"]["messages"][1]["content"][-1]["text"].endswith("<phrases>Sotel  Priya</phrases>\n<transcript>so tell Priya</transcript>")
+    assert "<phrases>: " in sent["body"]["messages"][0]["content"]
     engine.polish("so tell Priya", {}, phrases="so tell  Priya")                      # same words: sent once
-    assert "Phrase transcripts" not in sent["body"]["messages"][1]["content"][0]["text"]
+    assert "<phrases>" not in str(sent["body"]["messages"])
+reply = "<output>Pages 5\u20136 \u2013 fast\u2014cheap \u2014 done\u2014</output>"
+with patch.object(engine, "post", lambda *a: {"choices": [{"message": {"content": reply}}]}):
+    assert engine.polish("pages", {}) == "Pages 5\u20136, fast, cheap, done"         # never an em dash
+assert engine.undash("\u2014 one\u2014\ntwo \u2014.") == "one\ntwo."
 with tempfile.TemporaryDirectory() as d, patch.object(engine, "post", fake_post):
     g = Path(d) / "glossary.txt"; g.write_text("Lilt ~ Lint, lent\nvista 1=whisper-1\n", encoding="utf-8")
     with patch.object(engine, "glossary_file", lambda: g):
@@ -141,7 +147,7 @@ assert not ctl.on("full") and all(map(ctl.on, ("autopaste", "polish", "live", "s
 ctl.opt["full"].setChecked(True)
 ctl.mic_ready = lambda: True
 ctl.context = lambda: setattr(ctl, "ctx", {"hwnd": 1, "app": "ms-teams.exe", "title": "Chat", "mode": "chat",
-                                          "rules": "short", "clipboard": "", "image": None})
+                                          "rules": "short", "image": None})
 calls, polished, pasted, copied, chords, kept = [], [], [], [], [], []
 fail = {"phrase": 0, "full": 0, "hang": 0, "down": 0}
 def fake_transcribe(audio, prompt="", timeout=55):
@@ -292,7 +298,7 @@ assert len(lines) >= 10 and lines[-1] == ctl.takes[0] and {"window", "offline", 
 assert {l["stt"] for l in lines if l["kind"] in ("offline", "window")} == {lilt.LOCAL_STT}
 assert {l["cleanup"] for l in lines if l["kind"] == "offline"} == {lilt.LOCAL_CLEANUP}
 assert {l["stt"] for l in lines if l["kind"] == "polished"} == {"api.core42.ai/whisper-1"}
-assert {l["cleanup"] for l in lines if l["kind"] == "polished"} == {"api.core42.ai/gpt-4.1"}
+assert {l["cleanup"] for l in lines if l["kind"] == "polished"} == {f"api.core42.ai/{engine.POLISH_MODEL}"}
 for l in lines:                                                                          # the wait is split by stage
     t = l["timing"]
     assert 0 <= t["speech_s"] and 0 <= t["cleanup_s"] and abs(t["speech_s"] + t["cleanup_s"] - l["secs"]) < .06, l

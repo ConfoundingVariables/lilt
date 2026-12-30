@@ -19,7 +19,7 @@ UNREACHABLE = "Connection failed."
 LOCAL_PYTHON = Path(r"C:\tmp\0_Work\stt-offline\.venv\Scripts\python.exe")
 LOCAL_STT, LOCAL_CLEANUP = "local/parakeet-unified-en-0.6b-Q8_0", "local/stream-1-vocabulary-q4_k_m"  # what local.py runs
 NO_HISTORY = 'application/x-qt-windows-mime;value="ExcludeClipboardContentFromMonitorProcessing"'
-OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with GPT-4.1", True),
+OPTIONS = [("autopaste", "Paste into the app in front", True), ("polish", "Polish with Qwen 3.8 Flash", True),
            ("live", "Show live words", True), ("screen", "Send a screenshot of the front window", True),
            ("full", "Transcribe the whole take again (slower)", False), ("idle", "Show the idle bar", True)]
 
@@ -255,9 +255,7 @@ class Lilt(QObject):
         hwnd = win.foreground()
         proc = win.process(hwnd) if hwnd else ""
         name, rules = engine.mode_for(proc)
-        clip = QApplication.clipboard().text()
         self.ctx = {"hwnd": hwnd, "app": proc, "title": win.title(hwnd) if hwnd else "", "mode": name, "rules": rules,
-                    "clipboard": clip if clip.strip() and (not self.takes or clip != self.takes[0]["text"]) else "",
                     "image": None}
         if self.on("screen") and win.typable(hwnd, self.own()):
             serial = self.serial + 1

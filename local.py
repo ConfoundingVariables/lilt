@@ -160,7 +160,7 @@ while True:
         elif op == "cleanup":
             clean = clean or cleanup_server()
             raw = msg["raw"]
-            text = clean(raw)
+            text = engine.undash(clean(raw))
             lost = [] if any(k in raw.lower() for k in CANCELS) else dropped(raw, text)[0]
             send(op=reply, id=msg["id"], text=engine.plain(raw) if lost or not text else text, guard=bool(lost))
     except Exception as e:

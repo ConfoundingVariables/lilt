@@ -1,4 +1,4 @@
-"""Paid integration check: sample.wav through the real pipeline (Whisper + GPT-4.1), with paste stubbed out."""
+"""Paid integration check: sample.wav through the real pipeline (Whisper + the polish model), with paste stubbed out."""
 import wave, time
 import lilt, engine, win
 from unittest.mock import patch
@@ -22,7 +22,7 @@ with wave.open("sample.wav") as f:
 for app, title in [("ms-teams.exe", "Chat | Priya | Microsoft Teams"), ("Code.exe", "lilt.py - Lilt - Visual Studio Code")]:
     name, rules = engine.mode_for(app)
     ctl.context = lambda: setattr(ctl, "ctx", {"hwnd": 1, "app": app, "title": title, "mode": name, "rules": rules,
-                                              "clipboard": "", "image": None})
+                                              "image": None})
     with patch.object(win, "foreground", lambda: 999), patch.object(win, "typable", lambda h, own=(): True):
         ctl.start()
         start = time.monotonic()
