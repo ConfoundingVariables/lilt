@@ -1,7 +1,7 @@
 import sys, os, math, time, array, threading, queue, json, base64, subprocess
 from pathlib import Path
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBoxLayout, QVBoxLayout, QGridLayout,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
+    QListWidget, QListWidgetItem, QPlainTextEdit, QLineEdit, QCheckBox, QSlider, QMenu, QAction, QSystemTrayIcon)
 from PyQt5.QtCore import Qt, QTimer, QObject, pyqtSignal, QSettings, QPoint, QMimeData
 from PyQt5.QtGui import QIcon
 from PyQt5.QtMultimedia import QAudioInput, QAudioFormat, QAudioDeviceInfo, QAudio
@@ -688,7 +688,19 @@ class Log(QWidget):
         right.addWidget(raw)
         self.raw = QPlainTextEdit(readOnly=True)
         right.addWidget(self.raw, 2)
+        fix = QHBoxLayout()  # a misheard word and its spelling go into the glossary; selecting a word fills the first
+        self.heard, self.term = QLineEdit(placeholderText="Heard as"), QLineEdit(placeholderText="Should be")
+        add = QPushButton("Add to glossary")
+        for w in (self.heard, self.term, add):
+            (w.clicked if w is add else w.returnPressed).connect(self.add_fix)
+            fix.addWidget(w)
+        for box in (self.text, self.raw):
+            box.selectionChanged.connect(lambda b=box: (s := " ".join(b.textCursor().selectedText().split())) and self.heard.setText(s))
+        right.addLayout(fix)
         row = QHBoxLayout()
+        self.status = QLabel()
+        self.status.setObjectName("dim")
+        row.addWidget(self.status)
         row.addStretch()
         for text, fn in (("Copy raw", lambda: ctl.copy(self.raw.toPlainText())),
                          ("Copy text", lambda: ctl.copy(self.text.toPlainText()))):
@@ -737,6 +749,12 @@ class Log(QWidget):
                           + "".join(f"  ·  {k[:-2]} {v}s" for k, v in t.get("timing", {}).items()))
         self.text.setPlainText(t["text"])
         self.raw.setPlainText(t["raw"])
+    def add_fix(self):
+        heard, term = self.heard.text(), self.term.text()
+        wrong = engine.add_hint(heard, term)
+        if not wrong:
+            self.heard.clear(); self.term.clear(); self.heard.setFocus()
+        self.status.setText(wrong or f"Added {' '.join(term.split())} for {' '.join(heard.split())}")
     def closeEvent(self, ev):
         ev.ignore()
         self.hide()

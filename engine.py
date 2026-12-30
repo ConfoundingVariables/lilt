@@ -153,6 +153,19 @@ def glossary():
             terms.append(line)
     return terms, subs, hints
 
+def add_hint(heard, term):
+    """The log window's fix: appends "term ~ heard" to glossary.txt, so the next take's cleanup writes the term where it
+    fits. Returns what is wrong, or "" once it is saved."""
+    heard, term = " ".join(heard.split()), " ".join(term.split())
+    if not heard or not term: return "Fill in both words"
+    if any(c in heard + term for c in "~="): return "Leave out ~ and ="
+    if (heard, term) not in glossary()[2]:
+        path = glossary_file()
+        text = path.read_text(encoding="utf-8-sig")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(("\n" if text and not text.endswith("\n") else "") + f"{term} ~ {heard}\n")
+    return ""
+
 def whisper_prompt(previous=""):
     terms = ", ".join(glossary()[0])[:600]
     tail = previous[-250:]

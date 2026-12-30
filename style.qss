@@ -13,6 +13,8 @@ QListWidget::item:selected {background:#2e2416;color:#ffb54a;}
 QPlainTextEdit {background:#13110e;border:1px solid #3a342c;border-radius:12px;padding:8px;color:#d9cbb2;font:10pt "Consolas";selection-background-color:#7a5420;}
 QPlainTextEdit#vfd {background:#140d05;color:#ffbf5e;font:12pt "Consolas";border-color:#4a3417;}
 QPlainTextEdit:focus {border-color:#ffb54a;}
+QLineEdit {background:#13110e;border:1px solid #3a342c;border-radius:9px;padding:6px 10px;color:#d9cbb2;font:10pt "Consolas";selection-background-color:#7a5420;}
+QLineEdit:focus {border-color:#ffb54a;}
 QCheckBox {spacing:7px;color:#cdbfa6;font:9pt "Segoe UI";}
 QCheckBox::indicator {width:14px;height:14px;border:1px solid #6b6358;border-radius:4px;background:#13110e;}
 QCheckBox::indicator:checked {background:#ffb54a;border-color:#ffb54a;}

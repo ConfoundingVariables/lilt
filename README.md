@@ -19,7 +19,7 @@ If something goes wrong, you still get your words. If the cleanup is slow or fai
 - Whisper and Qwen 3.8 Flash when you're online, through any OpenAI-compatible API.
 - Parakeet and Stream-1 on the graphics chip when you're offline, or in always-on mode. Nothing leaves the machine then.
 - A history of every take, its audio and its text, kept in `%LOCALAPPDATA%\Lilt\history` so a fresh checkout can't wipe it. The log window reloads the latest takes from there.
-- `glossary.txt` for names and terms to spell right, and `modes.txt` for how text should look in each app, both in plain English.
+- `glossary.txt` for names and terms to spell right, and `modes.txt` for how text should look in each app, both in plain English. To teach Lilt a word it keeps mishearing, type what it heard and what it should be under the transcript in the log window.
 
 ## Files
 

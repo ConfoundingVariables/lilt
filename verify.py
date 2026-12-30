@@ -57,6 +57,10 @@ with tempfile.TemporaryDirectory() as d, patch.object(engine, "post", fake_post)
         assert engine.whisper_prompt().startswith("Vocabulary: Lilt, whisper-1.")  # ...but teaches Whisper the term
         engine.polish("Lint is ready", {})
         assert '"Lint" may be Lilt; "lent" may be Lilt' in sent["body"]["messages"][0]["content"]  # and tells polish
+        g.write_text("Lilt ~ Lint", encoding="utf-8")                                 # the log window's fix row
+        assert engine.add_hint(" when ", "Qwen  3.8") == engine.add_hint("when", "Qwen 3.8") == ""
+        assert g.read_text(encoding="utf-8") == "Lilt ~ Lint\nQwen 3.8 ~ when\n"       # saved once, on its own line
+        assert engine.add_hint("when", " ") and engine.add_hint("a=b", "c") and engine.add_hint("x", "y ~ z")
 print("engine ok")
 
 # ---- trigger ----------------------------------------------------------------
@@ -377,5 +381,15 @@ for s in shots:
     p.drawPixmap((560 - s.width()) // 2, y, s); y += s.height() + 18
 p.end()
 sheet.save(str(ROOT / "preview.png"))
-ctl.log.resize(860, 560); ctl.log.refresh(); ctl.log.grab().save(str(ROOT / "result.png"))
+ctl.log.resize(860, 560); ctl.log.refresh()
+with tempfile.TemporaryDirectory() as d:
+    g = Path(d) / "glossary.txt"; g.write_text("Lilt\n", encoding="utf-8")
+    with patch.object(engine, "glossary_file", lambda: g):
+        cur = ctl.log.raw.textCursor(); cur.setPosition(0); cur.setPosition(5, cur.KeepAnchor); ctl.log.raw.setTextCursor(cur)
+        word = ctl.log.raw.toPlainText()[:5].strip()
+        assert word and ctl.log.heard.text() == word                                     # selecting a word fills the field
+        ctl.log.term.setText("Baton"); ctl.log.term.returnPressed.emit()
+        assert g.read_text(encoding="utf-8") == f"Lilt\nBaton ~ {word}\n" and not ctl.log.heard.text()
+        assert ctl.log.status.text() == f"Added Baton for {word}"
+ctl.log.grab().save(str(ROOT / "result.png"))
 print("Passed")
