@@ -1,5 +1,8 @@
 # Lilt
 
+<p align="center"><img src="docs/window.png" alt="The log window, showing a take as it was pasted and as it was heard" width="960"></p>
+<p align="center"><img src="docs/pill.png" alt="The bar at the bottom of the screen while Lilt listens" width="488"></p>
+
 Lilt is voice typing for Windows. You hold a key, say what you want to write, and let go. A moment later, the text appears in whatever app you were typing in, written the way you meant it rather than word for word.
 
 To start it, open Lilt.lnk, or run `python lilt.py` with Anaconda's Python and PyQt5. It sits in the tray and as a thin amber bar at the bottom of the screen. Hold Right Alt to talk.
