@@ -1,4 +1,4 @@
-import sys, os, math, time, array, threading, queue, json, base64, subprocess
+import sys, os, math, time, array, threading, queue, json, base64, subprocess, html
 from pathlib import Path
 from PyQt5.QtWidgets import (QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout,
     QListWidgetItem, QTextEdit, QLineEdit, QMenu, QAction, QSystemTrayIcon, QStackedWidget, QStyledItemDelegate, QStyle)
@@ -657,6 +657,7 @@ KEYS = [("Hold [Right Alt]", "Talk, then let go to paste"),  # keys in brackets 
         ("[Right Alt]+[Z]", "Swap the last paste for the plain transcript"),
         ("[Ctrl]+[Alt]+[\\]", "Turn always-on listening on or off")]
 HINT = "Select a misheard word above to fill in Heard as."
+LINK = '<a href="{}" style="color:#ffb54a;text-decoration:none">{}</a>'
 
 def app_name(proc): return APPS.get(Path(proc).stem, Path(proc).stem) if proc else "Unknown app"
 
@@ -800,7 +801,9 @@ class Log(console.Body):
             box.selectionChanged.connect(lambda b=box: (s := " ".join(b.textCursor().selectedText().split())) and self.heard.setText(s))
         v.addLayout(fix)
         v.addSpacing(8)
-        self.status = QLabel(HINT, objectName="note")
+        self.status = QLabel(HINT, objectName="note", textFormat=Qt.RichText, wordWrap=True)  # or a word to add
+        self.status.linkActivated.connect(self.on_link)
+        self.word = None
         v.addWidget(self.status)
         return page
 
@@ -877,6 +880,34 @@ class Log(console.Body):
                 self.heat.start()
                 self.scope.sweep()
                 self.facts.decode()
+        if self.isVisible(): self.suggest()
+    def showEvent(self, ev):
+        self.suggest()  # worked out only while it can be seen: on a busy week it reads hundreds of takes
+        super().showEvent(ev)
+    def suggest(self, done=""):
+        """The status line offers the word Lilt has misheard most often this week, unless it was skipped, after done:
+        what the last click did."""
+        skipped = self.ctl.settings.value("skipped", "", type=str).split("\n")
+        self.word = next((w for w in engine.misheard() if w[0].lower() not in skipped), None)
+        line = html.escape(done, quote=False)
+        if self.word:
+            term, heard, n = self.word
+            said = [f"“{html.escape(h, quote=False)}”" for h in heard]
+            said = ", ".join(said[:-1]) + " and " + said[-1] if len(said) > 1 else said[0]
+            line += (" " if line else "") + (f'Lilt heard <span style="color:#f2e6d4">{html.escape(term, quote=False)}'
+                     f'</span> as {said} in {n} takes this week. {LINK.format("add", "Add")}&nbsp;·&nbsp;{LINK.format("skip", "Skip")}')
+        self.status.setText(line or HINT)
+        self.status.setTextInteractionFlags(  # Tab reaches Add and Skip, and never stops on the plain hint
+            Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard if self.word else Qt.NoTextInteraction)
+    def on_link(self, link):
+        term, heard, _ = self.word
+        if link == "add":
+            done = engine.add_hint(", ".join(heard), term) or f"Added {term}."
+        else:
+            skipped = [s for s in self.ctl.settings.value("skipped", "", type=str).split("\n") if s]
+            self.ctl.settings.setValue("skipped", "\n".join(skipped + [term.lower()]))
+            done = f"Skipped {term}."
+        self.suggest(done)
     def pick(self, row):
         if row < 0 or row >= len(self.ctl.takes): return
         t = self.ctl.takes[row]
@@ -898,7 +929,7 @@ class Log(console.Body):
         wrong = engine.add_hint(heard, term)
         if not wrong:
             self.heard.clear(); self.term.clear(); self.heard.setFocus()
-        self.status.setText(wrong or f"Added {' '.join(term.split())} for {' '.join(heard.split())}")
+        self.status.setText(html.escape(wrong or f"Added {' '.join(term.split())} for {' '.join(heard.split())}", quote=False))
     def closeEvent(self, ev):
         ev.ignore()
         self.hide()

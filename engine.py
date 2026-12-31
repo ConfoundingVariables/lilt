@@ -1,4 +1,4 @@
-import os, io, re, wave, json, time, uuid, http.client
+import os, io, re, wave, json, time, uuid, difflib, http.client
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -111,8 +111,8 @@ def record(take):
     except OSError:
         pass
 
-def history(n):
-    """The last n recorded takes, newest first."""
+def history(n, since=""):
+    """The last n recorded takes, newest first, stopping at the first take older than since (a take id)."""
     try:
         lines = (HISTORY / "takes.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -120,9 +120,12 @@ def history(n):
     takes = []
     for line in reversed(lines):
         try:
-            takes.append(json.loads(line))
+            take = json.loads(line)
         except ValueError:
             continue
+        if take.get("id", "") < since:
+            break
+        takes.append(take)
         if len(takes) == n:
             break
     return takes
@@ -167,6 +170,39 @@ def add_hint(heard, term):
         with open(path, "a", encoding="utf-8") as f:
             f.write(("\n" if text and not text.endswith("\n") else "") + f"{term} ~ {heard}\n")
     return ""
+
+NOT_LETTERS = re.compile(r"[\W_]+")
+
+def fixes(raw, text):
+    """The words cleanup replaced to turn raw into text: (heard, typed) pairs of up to three words each that are still
+    spelled alike, so a rewrite or a number written as digits is left out."""
+    a, b = ([(w.strip(".,;:!?\"'()[]{}*“”‘’…"), k) for w in s.split() if (k := NOT_LETTERS.sub("", w.lower()))]
+            for s in (raw, text))
+    ka, kb = [k for _, k in a], [k for _, k in b]
+    if ka == kb: return  # most takes: only punctuation and capitals changed
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ka, kb, autojunk=False).get_opcodes():
+        if (op == "replace" and i2 - i1 <= 3 and j2 - j1 <= 3
+                and difflib.SequenceMatcher(None, "".join(ka[i1:i2]), "".join(kb[j1:j2])).ratio() >= .5):
+            yield " ".join(w for w, _ in a[i1:i2]), " ".join(w for w, _ in b[j1:j2])
+
+def misheard(days=7):
+    """What speech recognition keeps mishearing, as [(term, [heard, ...], takes)], the most takes first: a word cleanup
+    corrected in two or more takes from the last days, for the log window to offer as a glossary hint. Cleanup's
+    correction shows what was meant, so this needs no model. Hints the glossary already has are left out."""
+    since = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - days * 86400))
+    _, subs, hints = glossary()
+    known = {(h.lower(), t.lower()) for h, t in hints + subs}
+    found = {}
+    for take in history(10 ** 9, since):
+        for heard, typed in fixes(take.get("raw") or "", take.get("text") or ""):
+            if (heard.lower(), typed.lower()) in known or set(heard + typed) & set("~=,"): continue
+            f = found.setdefault(NOT_LETTERS.sub("", typed.lower()), {"typed": [], "heard": [], "takes": set()})
+            f["typed"].append(typed)
+            if heard.lower() not in (h.lower() for h in f["heard"]): f["heard"].append(heard)
+            f["takes"].add(take.get("id"))
+    words = [(max(f["typed"], key=lambda w: (f["typed"].count(w), -sum(c.isupper() for c in w))), f["heard"],
+              len(f["takes"])) for f in found.values() if len(f["takes"]) >= 2]
+    return sorted(words, key=lambda w: -w[2])
 
 def whisper_prompt(previous=""):
     terms = ", ".join(glossary()[0])[:600]

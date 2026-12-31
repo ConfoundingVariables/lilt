@@ -7,7 +7,7 @@ import lilt, engine, win
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtMultimedia import QAudio
-from PyQt5.QtCore import QSettings
+from PyQt5.QtCore import QSettings, Qt
 
 ROOT = Path(__file__).resolve().parent
 a = lilt.app()
@@ -61,6 +61,24 @@ with tempfile.TemporaryDirectory() as d, patch.object(engine, "post", fake_post)
         assert engine.add_hint(" when ", "Qwen  3.8") == engine.add_hint("when", "Qwen 3.8") == ""
         assert g.read_text(encoding="utf-8") == "Lilt ~ Lint\nQwen 3.8 ~ when\n"       # saved once, on its own line
         assert engine.add_hint("when", " ") and engine.add_hint("a=b", "c") and engine.add_hint("x", "y ~ z")
+def corrected(folder, pairs, days_ago=0):
+    """Records takes whose cleanup turned each raw into its text, days_ago days back."""
+    at = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() - days_ago * 86400))
+    with patch.object(engine, "HISTORY", Path(folder)):
+        for i, (raw, text) in enumerate(pairs): engine.record({"id": f"{at}-{days_ago}{i:02}", "raw": raw, "text": text})
+with tempfile.TemporaryDirectory() as d:                                       # what speech recognition keeps mishearing
+    g = Path(d) / "glossary.txt"; g.write_text("Inter ~ enter\n", encoding="utf-8")
+    corrected(d, [("Askmat again", "ask-matt again"), ("one more Askmat", "One more ask-matt.")], days_ago=8)
+    corrected(d, [("keep the skills that ask Matt routes to", "Keep the skills that ask-matt routes to."),
+                  ("if I used Askmat today", "If I used Ask-matt today."),
+                  ("a roll kind of prompt, not a roll", "A role kind of prompt, not a role."),  # twice in one take
+                  ("I prefer enter", "I prefer Inter."), ("set it in enter", "Set it in Inter."),    # in the glossary
+                  ("Stemming from what we have", "This should stem from what we have."),           # rewritten
+                  ("Stemming from the models", "This should stem from the models."),
+                  ("at five", "At 5."), ("by five", "By 5.")])                                     # digits
+    with patch.object(engine, "glossary_file", lambda: g), patch.object(engine, "HISTORY", Path(d)):
+        assert engine.misheard() == [("ask-matt", ["Askmat", "ask Matt"], 2)], engine.misheard()  # last 7 days only
+        assert engine.add_hint("Askmat, ask Matt", "ask-matt") == "" and engine.misheard() == []    # added: not offered again
 print("engine ok")
 
 # ---- trigger ----------------------------------------------------------------
@@ -381,6 +399,22 @@ for s in shots:
     p.drawPixmap((560 - s.width()) // 2, y, s); y += s.height() + 18
 p.end()
 sheet.save(str(ROOT / "preview.png"))
+with tempfile.TemporaryDirectory() as d:                                       # the log offers what it keeps mishearing
+    g = Path(d) / "glossary.txt"; g.write_text("Lilt\n", encoding="utf-8")
+    corrected(d, [("ask Matt routes", "ask-matt routes"), ("used Askmat", "Used ask-matt."),
+                  ("when 3.8 flash", "Qwen 3.8 Flash"), ("the when model", "The Qwen model.")])
+    with patch.object(engine, "glossary_file", lambda: g), patch.object(engine, "HISTORY", Path(d)):
+        ctl.log.setAttribute(Qt.WA_DontShowOnScreen); ctl.log.show()                  # worked out as the window opens
+        offer = 'Lilt heard <span style="color:#f2e6d4">{}</span> as {} in 2 takes this week.'
+        assert ctl.log.status.text().startswith(offer.format("Qwen", "“when”")), ctl.log.status.text()
+        assert ctl.log.status.text().endswith('>Add</a>&nbsp;·&nbsp;<a href="skip" style="color:#ffb54a;text-decoration:none">Skip</a>')
+        ctl.log.status.linkActivated.emit("skip")                                      # skipped, then the next word
+        assert ctl.log.status.text().startswith("Skipped Qwen. " + offer.format("ask-matt", "“Askmat” and “ask Matt”"))
+        ctl.log.status.linkActivated.emit("add")
+        assert g.read_text(encoding="utf-8") == "Lilt\nask-matt ~ Askmat, ask Matt\n" and ctl.log.status.text() == "Added ask-matt."
+        ctl.log.refresh()
+        assert ctl.log.status.text() == lilt.HINT                                      # a skipped word stays skipped
+        ctl.log.hide()
 ctl.log.refresh()
 with tempfile.TemporaryDirectory() as d:
     g = Path(d) / "glossary.txt"; g.write_text("Lilt\n", encoding="utf-8")
